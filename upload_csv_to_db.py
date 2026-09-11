@@ -1,6 +1,6 @@
 # upload_csv_to_db.py
 """
-Auto uploader: берет CSV и создаёт/заполняет таблицу в БД автоматически.
+Автоматическая загрузка: считывает CSV и создает или заполняет таблицу в базе данных.
 Использование:
   python upload_csv_to_db.py --csv "path/to/file.csv" --table fraud_stream
 """
@@ -12,15 +12,16 @@ import pandas as pd
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from dotenv import load_dotenv
-from typing import Optional     # для Python 3.9
+from typing import Optional
 
 load_dotenv()
 
-DEFAULT_CSV = os.getenv("CSV_PATH", "D:\\Универ\\5 курс\\Рыбкин\\Курсач\\Датасеты\\creditcard.csv")
+DEFAULT_CSV = os.getenv("CSV_PATH", "creditcard.csv")
 DATABASE_URL = os.getenv("DATABASE_URL")
 
 
-def get_engine(db_url: Optional[str]) -> Engine:   # ← заменено
+def get_engine(db_url: Optional[str]) -> Engine:
+    # Подключение к внешней СУБД либо локальной базе данных SQLite
     if db_url:
         return create_engine(db_url, future=True)
     else:
@@ -37,11 +38,11 @@ def main(csv_path: str, table_name: str = "fraud_data", db_url: Optional[str] = 
         print("Ошибка чтения CSV:", e)
         sys.exit(1)
 
-    ## Проверяем наличие временной метки в формате UTC
+    # Проверка наличия временной метки в формате UTC
     if "created_at" not in df.columns:
         df["created_at"] = pd.Timestamp.utcnow()
 
-    print(f"Запись в БД (table={table_name}) — engine.dialect: {engine.dialect.name}")
+    print(f"Запись в БД (table={table_name}) - engine.dialect: {engine.dialect.name}")
 
     try:
         df.to_sql(
@@ -68,4 +69,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     replace_flag = str(args.replace).lower() in ("1", "true", "yes")
-    main(args.csv, args.table, args.db, replace_flag)
+    main(args.csv, args.table, args.db, replace_flag)

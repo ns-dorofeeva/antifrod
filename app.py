@@ -29,20 +29,20 @@ import copy  # Нужен для глубокого копирования ба�
 
 load_dotenv()
 
-st.set_page_config(page_title="Антифрод — self-learning", layout="wide")
+st.set_page_config(page_title="Антифрод - self-learning", layout="wide")
 st.title("Обнаружение мошенничества")
 
 _HAS_AUTORE = False
 
-# optional LightGBM
+# Подключение библиотеки LightGBM при ее наличии
 has_lightgbm = False
 try:
-    import lightgbm as lgb  # type: ignore
+    import lightgbm as lgb  # подавление предупреждений типизации
     has_lightgbm = True
 except Exception:
     has_lightgbm = False
 
-# ---------------- Sidebar ----------------
+# ---------------- Боковая панель параметров ----------------
 st.sidebar.header("Параметры")
 upload = st.sidebar.file_uploader("Загрузить CSV-файл", type=["csv"], key="upload_csv")
 test_size = st.sidebar.slider("Доля тестовой выборки", 0.1, 0.5, 0.3, 0.05, key="test_size_sidebar")
@@ -66,7 +66,7 @@ if st.sidebar.button("Закрыть приложение", key="close_app"):
     st.session_state["streaming"] = False
     st.session_state["app_closed"] = True
 
-# ---------------- session state init ----------------
+# ---------------- Инициализация переменных сессии ----------------
 if "results" not in st.session_state:
     st.session_state["results"] = {}
 if "train_data" not in st.session_state:
@@ -92,7 +92,7 @@ if "stream_static_baselines" not in st.session_state:
 if "stream_chart_history" not in st.session_state:
     st.session_state["stream_chart_history"] = {}
 
-# autostream state
+# Переменные состояния режима имитации потока данных
 if "streaming" not in st.session_state:
     st.session_state["streaming"] = False
 if "stream_interval" not in st.session_state:
@@ -110,11 +110,11 @@ if "next_poll_at" not in st.session_state:
 if "accuracy_delta_threshold" not in st.session_state:
     st.session_state["accuracy_delta_threshold"] = 0.01
 
-# seed monitor_widget key to avoid "created with default value" warning
+# Начальная инициализация ключа monitor_widget во избежание предупреждений Streamlit
 if "monitor_widget" not in st.session_state:
     st.session_state["monitor_widget"] = st.session_state.get("monitoring", [])[:3]
 
-# store accepted proposal ids so UI hides accepted instantly (must be json-serializable -> list)
+# Хранение идентификаторов принятых предложений для мгновенного скрытия в интерфейсе
 if "accepted_props" not in st.session_state:
     st.session_state["accepted_props"] = []
 
@@ -131,10 +131,16 @@ if "next_run_at" not in st.session_state:
 if "stream_iteration" not in st.session_state:
     st.session_state["stream_iteration"] = 0
 if "stream_interval" not in st.session_state:
-    st.session_state["stream_interval"] = 10  # Начальное значение 10 сек
+    st.session_state["stream_interval"] = 4
+if "stream_stats" not in st.session_state:
+    st.session_state["stream_stats"] = {}
+if "stream_finished_banner" not in st.session_state:
+    st.session_state["stream_finished_banner"] = None
+if "stream_train_buffer" not in st.session_state:
+    st.session_state["stream_train_buffer"] = None
 # -------------------------------------------
 
-# ==================== GLOBAL APP CLOSE GUARD ====================
+# ==================== Экран завершения работы приложения ====================
 
 if st.session_state.get("app_closed", False):
     st.markdown(
@@ -149,7 +155,7 @@ if st.session_state.get("app_closed", False):
     )
     st.stop()
 
-# ---------------- helpers ----------------
+# ---------------- Вспомогательные функции ----------------
 @st.cache_data
 def load_df(filelike):
     return pd.read_csv(filelike)
@@ -171,6 +177,24 @@ def compute_metrics(y_true, y_pred, y_score):
     except Exception:
         pr_auc = float("nan")
     return {"accuracy": acc, "precision": prec, "recall": rec, "f1": f1, "roc_auc": roc_auc, "pr_auc": pr_auc}
+
+def get_model_scores(clf, X):
+    # Получение вероятностей положительного класса или непрерывных оценок решающей функции
+    try:
+        if hasattr(clf, "predict_proba"):
+            return clf.predict_proba(X)[:, 1]
+        elif hasattr(clf, "decision_function"):
+            score = clf.decision_function(X)
+            denom = max(1e-9, float(score.max() - score.min()))
+            return (score - score.min()) / denom
+    except Exception:
+        pass
+    pred = clf.predict(X)
+    return np.asarray(pred, dtype=float)
+
+def is_model_fitted(model_obj):
+    # Проверка наличия обученных весов у модели scikit-learn
+    return hasattr(model_obj, "classes_") or hasattr(model_obj, "estimators_") or hasattr(model_obj, "coef_")
 
 def instantiate_model(name):
     if name == "Logistic Regression":
@@ -231,7 +255,7 @@ def plotly_cm(cm, title):
     fig.update_layout(title=title, height=420)
     return fig
 
-# ---------------- Load dataset ----------------
+# ---------------- Загрузка набора данных ----------------
 if upload is None:
     st.info("Загрузите CSV (например, creditcard.csv).")
     st.stop()
@@ -246,11 +270,11 @@ if "Class" not in df.columns:
     st.error("В датасете должна быть колонка 'Class'.")
     st.stop()
 
-st.subheader("Данные — обзор")
+st.subheader("Данные - обзор")
 st.write(f"Размер: {df.shape}, мошенничеств: {int(df['Class'].sum())} ({df['Class'].sum()/len(df):.4%})")
 st.dataframe(df.head(50), height=200)
 
-# ---------------- Central preprocessing UI ----------------
+# ---------------- Предобработка признаков (удаление и масштабирование) ----------------
 st.markdown("---")
 st.subheader("Предобработка (удаление / масштабирование столбцов)")
 
@@ -262,7 +286,7 @@ prev_scale = st.session_state.get("pre_scale_cols", [])
 
 col1, col2 = st.columns([1,1])
 with col1:
-    drop_cols_sel = st.multiselect("Выберите столбцы для УДАЛЕНИЯ", options=all_columns, default=prev_drop, help="Нельзя удалить 'Class' — он будет проигнорирован", key="drop_cols_widget")
+    drop_cols_sel = st.multiselect("Выберите столбцы для УДАЛЕНИЯ", options=all_columns, default=prev_drop, help="Нельзя удалить 'Class' - он будет проигнорирован", key="drop_cols_widget")
 with col2:
     scale_cols_sel = st.multiselect("Выберите числовые столбцы для МАСШТАБИРОВАНИЯ", options=numeric_columns, default=prev_scale, key="scale_cols_widget")
 
@@ -272,7 +296,7 @@ apply_disabled = False
 with apply_col:
     if st.button("Применить предобработку", disabled=apply_disabled, key="apply_preproc"):
         if "Class" in drop_cols_sel:
-            st.error("Нельзя удалять 'Class' — отмена операции.")
+            st.error("Нельзя удалять 'Class' - отмена операции.")
         else:
             st.session_state["pre_drop_cols"] = drop_cols_sel
             st.session_state["pre_scale_cols"] = scale_cols_sel
@@ -315,13 +339,13 @@ if non_num:
     st.warning(f"Будут удалены нечисловые поля (после выбранных операций): {non_num}")
     X_full = X_full.drop(columns=non_num, errors='ignore')
 
-# ========== Split (всегда считаем test для визуализаций), но НЕ перезаписываем train_data до применения предобработки ==========
+# ========== Разбиение выборки на train и test (с фиксацией test для валидации) ==========
 X_train_full, X_test, y_train_full, y_test = train_test_split(
     X_full, y_full, test_size=test_size, stratify=y_full, random_state=random_state
 )
 
 # Посчитаем какие столбцы были удалены/исключены при предобработке (для информирования пользователя)
-# Игнорируем 'Class' при подсчёте удалённых столбцов — её мы всегда выносим в y и не считаем предобработкой
+# Игнорируем 'Class' при подсчёте удалённых столбцов - её мы всегда выносим в y и не считаем предобработкой
 original_cols = [c for c in all_columns if c != "Class"]
 removed_columns = [c for c in original_cols if c not in X_full.columns]
 removed_cols_msg = (
@@ -329,13 +353,13 @@ removed_cols_msg = (
     if removed_columns else "Удалено столбцов: 0"
 )
 
-# Показываем сводку ПОСЛЕ применения предобработки — только если пользователь нажал "Применить предобработку"
+# Показываем сводку ПОСЛЕ применения предобработки - только если пользователь нажал "Применить предобработку"
 if st.session_state.get("preproc_applied", False):
-    st.write(f"После предобработки — Train: {X_train_full.shape}, Test: {X_test.shape}")
+    st.write(f"После предобработки - Train: {X_train_full.shape}, Test: {X_test.shape}")
     if removed_columns:
         st.write(removed_cols_msg)
 else:
-    # Предобработка ещё не применена — показываем подсказку (и не создаём train_data)
+    # Предобработка ещё не применена - показываем подсказку (и не создаём train_data)
     st.info("Предобработка ещё не применена. Выберите столбцы и нажмите «Применить предобработку» для обучения моделей")
 
 # Обновляем сохранённый train_data и подпись предобработки ТОЛЬКО после явного применения предобработки
@@ -349,27 +373,27 @@ if st.session_state.get("preproc_applied", False):
         st.session_state["preproc_signature"] = cur_signature
         st.info("train_data обновлена на основе текущей предобработки. Переобучите модели (кнопка в боковой панели).")
 
-# feature_cols — берём из train_data, если он уже создан; иначе пустой список
+# feature_cols - берём из train_data, если он уже создан; иначе пустой список
 if st.session_state.get("train_data") is not None:
     feature_cols = list(st.session_state["train_data"].drop(columns=["Class"]).columns)
 else:
     feature_cols = []
 
-# ---------------- Training (sequential) ----------------
+# ---------------- Последовательное обучение базовых моделей ----------------
 status = st.empty()
 progress = st.progress(0)
 models_done = 0
 total_models = max(1, len(models_to_run))
 
 if st.session_state.get("streaming", False) and run_button:
-    # st.warning("Автопоток включён — остановите его, чтобы запускать обучение вручную.")
+    # st.warning("Автопоток включён - остановите его, чтобы запускать обучение вручную.")
     # run_button = False
     # Предупреждаем, но не блокируем: пользователь может запустить ручное обучение параллельно.
-    st.warning("Автопоток включён — вы запускаете обучение вручную параллельно с автопотоком. Убедитесь, что это безопасно.")
-    # не изменяем run_button — даём пользователю возможность выполнить действие
+    st.warning("Автопоток включён - вы запускаете обучение вручную параллельно с автопотоком. Убедитесь, что это безопасно.")
+    # не изменяем run_button - даём пользователю возможность выполнить действие
 
 if run_button:
-    # Если train_data ещё не создан (пользователь не применил предобработку) — предупредим и не будем запускать обучение
+    # Если train_data ещё не создан (пользователь не применил предобработку) - предупредим и не будем запускать обучение
     if st.session_state.get("train_data") is None:
         st.warning("Примените предобработку перед запуском обучения (нажмите 'Применить предобработку').")
     else:
@@ -409,7 +433,7 @@ if run_button:
                     continue
                 fit_time = time.time() - t0
 
-                # ————— Выравниваем колонки теста под те, что использовались при fit — чтобы избежать ошибок feature names —————
+                # Выравнивание колонок теста под признаки обучения во избежание ошибок несовпадения
                 test_X_for_model = X_test.copy()
                 if 'Xtr' in locals() and hasattr(Xtr, "columns"):
                     train_cols = list(Xtr.columns)
@@ -422,7 +446,7 @@ if run_button:
                         y_score = clf.decision_function(test_X_for_model)
                         y_score = (y_score - y_score.min()) / max(1e-9, (y_score.max() - y_score.min()))
                 except Exception:
-                    # fallback to predict (still on aligned test set)
+                    # Резервный вызов predict на выровненном тестовом наборе
                     y_score = clf.predict(test_X_for_model)
 
                 y_pred = (y_score >= 0.5).astype(int) if isinstance(y_score, np.ndarray) else clf.predict(test_X_for_model)
@@ -464,16 +488,16 @@ if run_button:
                 c1, c2 = st.columns(2)
                 key_roc = f"{name}_roc_train_{idx}"
                 key_pr = f"{name}_pr_train_{idx}"
-                c1.plotly_chart(plotly_roc(y_test.values, y_score, f"ROC — {name}"), use_container_width=True, key=key_roc)
-                c2.plotly_chart(plotly_pr(y_test.values, y_score, f"PR — {name}"), use_container_width=True, key=key_pr)
+                c1.plotly_chart(plotly_roc(y_test.values, y_score, f"ROC - {name}"), use_container_width=True, key=key_roc)
+                c2.plotly_chart(plotly_pr(y_test.values, y_score, f"PR - {name}"), use_container_width=True, key=key_pr)
 
-                # Показываем матрицу ошибок (убран лишний дублирующий PR/Score dist)
+                # Отображение матрицы ошибок классификации
                 c3, _ = st.columns(2)
                 key_cm = f"{name}_cm_train_{idx}"
-                c3.plotly_chart(plotly_cm(cm, f"Матрица ошибок — {name}"), use_container_width=True, key=key_cm)
+                c3.plotly_chart(plotly_cm(cm, f"Матрица ошибок - {name}"), use_container_width=True, key=key_cm)
 
                 preds_df = pd.DataFrame({"y_true": y_test.values, "y_pred": y_pred, "score": y_score})
-                st.download_button(label=f"Скачать предсказания (CSV) — {name}",
+                st.download_button(label=f"Скачать предсказания (CSV) - {name}",
                                 data=preds_df.to_csv(index=False),
                                 file_name=f"preds_{name.replace(' ','_')}.csv",
                                 mime="text/csv",
@@ -486,7 +510,7 @@ if run_button:
             status.success("Обучение всех выбранных моделей завершено.")
             st.success(f"Общее время: {time.time() - start_all:.1f}s")
 
-# ---------------- Previously saved results ----------------
+# ---------------- Ранее сохраненные результаты ----------------
 st.markdown("---")
 st.header("Ранее полученные сохранённые результаты")
 if st.session_state["results"]:
@@ -498,21 +522,21 @@ if st.session_state["results"]:
         key_saved_roc = f"{name}_roc_saved_{i}"
         key_saved_pr = f"{name}_pr_saved_{i}"
         y_true_ref = info.get("y_true", y_test.values)
-        c1.plotly_chart(plotly_roc(y_true_ref, info["y_score"], f"ROC — {name}"), use_container_width=True, key=key_saved_roc)
-        c2.plotly_chart(plotly_pr(y_true_ref, info["y_score"], f"PR — {name}"), use_container_width=True, key=key_saved_pr)
+        c1.plotly_chart(plotly_roc(y_true_ref, info["y_score"], f"ROC - {name}"), use_container_width=True, key=key_saved_roc)
+        c2.plotly_chart(plotly_pr(y_true_ref, info["y_score"], f"PR - {name}"), use_container_width=True, key=key_saved_pr)
         c3, c4 = st.columns(2)
         key_saved_cm = f"{name}_cm_saved_{i}"
-        c3.plotly_chart(plotly_cm(info.get("cm", confusion_matrix(y_test.values, info["y_pred"])), f"Матрица ошибок — {name}"), use_container_width=True, key=key_saved_cm)
+        c3.plotly_chart(plotly_cm(info.get("cm", confusion_matrix(y_test.values, info["y_pred"])), f"Матрица ошибок - {name}"), use_container_width=True, key=key_saved_cm)
         preds_df = pd.DataFrame({"y_true": y_test.values, "y_pred": info["y_pred"], "score": info["y_score"]})
-        st.download_button(label=f"Скачать предсказания (CSV) — {name}",
+        st.download_button(label=f"Скачать предсказания (CSV) - {name}",
                            data=preds_df.to_csv(index=False),
                            file_name=f"preds_saved_{name.replace(' ','_')}.csv",
                            mime="text/csv",
                            key=f"dl_saved_{name}")
 else:
-    st.info("Пока нет сохранённых результатов — обучите модели в боковой панели.")
+    st.info("Пока нет сохранённых результатов - обучите модели в боковой панели.")
 
-# ---------------- Self-learning: simulate/upload batches ----------------
+# ---------------- Самообучение: моделирование и загрузка пакетов ----------------
 st.markdown("---")
 st.header("Добавить пакет для самообучения")
 sim_frac = st.slider("Доля тестовой выборки для симуляции пакета", 0.01, 0.5, 0.05, 0.01, key="sim_frac")
@@ -555,7 +579,7 @@ if batch_upload is not None:
     except Exception as e:
         st.error(f"Ошибка загрузки: {e}")
 
-# Manual fetch from DB (disabled during streaming)
+# Ручная загрузка пакета из базы данных (отключена во время потока)
 if st.button("Забрать один пакет из БД", key="manual_fetch_db", disabled=st.session_state.get("streaming", False)):
     try:
         engine = create_engine(st.session_state["db_url"]) if st.session_state["db_url"] else create_engine("sqlite:///data.db")
@@ -583,15 +607,15 @@ if st.button("Забрать один пакет из БД", key="manual_fetch_d
     except Exception as e:
         st.error(f"Ошибка чтения из БД: {e}")
 
-# ====== manual queue (placeholder - single source of truth) ======
-st.markdown("")  # small separator
+# ====== Очередь пакетов данных ======
+st.markdown("")  # визуальный разделитель
 
-# single placeholder for the queue (we will overwrite it every time)
+# Контейнер для отображения текущей очереди пакетов
 queue_ph = st.empty()
 
 def render_queue():
     qs = st.session_state.get("batches", [])
-    # build markdown text once and overwrite placeholder
+    # Формирование текста очереди и обновление контейнера
     text = f"**В очереди пакетов (ручная очередь): {len(qs)}**\n\n"
     for i, b in enumerate(qs, start=1):
         try:
@@ -599,15 +623,15 @@ def render_queue():
         except Exception:
             frauds = "?"
         text += f"- Пакет #{i}: {len(b)} строк, мошенничеств: {frauds}\n"
-    # overwrite previous contents of placeholder
+    # Обновление содержимого контейнера
     queue_ph.markdown(text)
 
-# initial render
+# Первичная отрисовка очереди
 render_queue()
 
 
 # ====================================================================================
-#     ФУНКЦИЯ 1: РУЧНОЙ РЕЖИМ — САМООБУЧЕНИЕ МОДЕЛЕЙ (ОБНОВЛЕНИЕ СТАТИКИ)
+#     ФУНКЦИЯ 1: РУЧНОЙ РЕЖИМ - САМООБУЧЕНИЕ МОДЕЛЕЙ (ОБНОВЛЕНИЕ СТАТИКИ)
 # ====================================================================================
 st.markdown("---")
 st.header("⚙️ Функция 1: Ручное самообучение статических моделей")
@@ -700,7 +724,7 @@ if st.button("Запустить итерацию самообучения на 
             new_pr = metrics_new["pr_auc"]
             delta = new_pr - ref_pr
             
-            st.write(f"PR-AUC — Было: {ref_pr:.4f} | Стало: {new_pr:.4f} | Изменение (Δ): {delta:.4f}")
+            st.write(f"PR-AUC - Было: {ref_pr:.4f} | Стало: {new_pr:.4f} | Изменение (Δ): {delta:.4f}")
 
             delta_needed = manual_thresholds.get(model_name, 0.01)
             if delta >= delta_needed:
@@ -721,229 +745,470 @@ if st.button("Запустить итерацию самообучения на 
 
 
 # ====================================================================================
-#     ФУНКЦИЯ 2: АВТОНОМНЫЙ РЕЖИМ — ИМИТАЦИЯ ХРОНОЛОГИЧЕСКОГО ПОТОКА (A/B ТЕСТ)
+#     ФУНКЦИЯ 2: РЕЖИМ ИМИТАЦИИ ПОТОКА ДАННЫХ (СРАВНЕНИЕ СТАТИЧЕСКОЙ И ДИНАМИЧЕСКОЙ МОДЕЛЕЙ)
 # ====================================================================================
 st.markdown("---")
-st.header("⏳ Функция 2: Имитация хронологического потока транзакций")
+st.header("⏳ Функция 2: Режим имитации потока данных")
 
-# Вспомогательная функция для прозрачной проверки: обучена ли модель в scikit-learn
-def is_model_fitted(model_obj):
-    # У всех обученных моделей scikit-learn после fit() появляются свойства, заканчивающиеся на подчёркивание
-    return hasattr(model_obj, "classes_") or hasattr(model_obj, "estimators_") or hasattr(model_obj, "coef_")
+st.markdown(
+    """
+    В данном режиме выполняется сравнительный эксперимент:
+    - **Статическая модель**: неизменная базовая модель, зафиксированная при нажатии кнопки 
+      «Обучить и оценить модели последовательно» в боковой панели.
+    - **Динамическая модель**: адаптивная модель, которая автоматически дообучается на поступающих 
+      пакетах транзакций. Если новая версия превосходит текущую по метрике **PR-AUC**, модель обновляется.
+    - **Хронометраж**: фиксируется время инференса (задержка отклика) и время дообучения для объективной оценки вычислительной стоимости.
+    """
+)
 
-# Получаем список всех моделей, которые в принципе были обучены через боковую панель
-trained_available = list(st.session_state.get("baseline_models", {}).keys())
+# Список обученных исходных моделей, доступных для эксперимента
+trained_available = [m for m, clf in st.session_state.get("baseline_models", {}).items() if is_model_fitted(clf)]
 
 if trained_available:
     st.multiselect(
-        "Выбрать типы моделей для запуска имитации потока данных (до 3)",
+        "Выберите модель для запуска имитации потока данных:",
         options=trained_available,
         key="stream_monitor_widget"
     )
     st.session_state["stream_monitoring"] = st.session_state.get("stream_monitor_widget", []) or []
 else:
-    st.info("Нет доступных базовых моделей. Выполните первичное обучение в боковой панели параметров.")
+    st.warning("Нет доступных базовых моделей. Обучите хотя бы одну модель в боковой панели параметров.")
     st.session_state["stream_monitoring"] = []
 
-col_s1, col_s2, col_s3 = st.columns(3)
+col_s1, col_s2, col_s3, col_s4 = st.columns([1.2, 1.2, 1.2, 1.4])
 with col_s1:
-    stream_speed = st.number_input("Интервал обновления потока (сек)", min_value=2, value=4, step=1, key="speed_stream_f2")
+    stream_speed = st.number_input("Интервал между пакетами (сек)", min_value=1, value=4, step=1, key="speed_stream_f2")
 with col_s2:
-    auto_threshold = st.number_input("Авто-обновление при качестве Δ Accuracy >=", min_value=0.001, value=0.002, step=0.001, format="%.3f", key="th_stream_f2")
-
+    auto_threshold = st.number_input("Порог авто-обновления по Δ PR-AUC >=", min_value=0.001, value=0.005, step=0.001, format="%.3f", key="th_stream_f2")
 with col_s3:
+    stream_batch_size = st.number_input("Размер пакета транзакций (строк)", min_value=100, max_value=5000, value=1000, step=100, key="batch_size_f2")
+
+with col_s4:
     st.write("")
     if not st.session_state.get("streaming", False):
         if st.button("▶ ЗАПУСТИТЬ ИМИТАЦИЮ ПОТОКА", type="primary", use_container_width=True, key="btn_start_f2"):
             if not st.session_state.get("stream_monitoring"):
-                st.error("Укажите хотя бы одну модель для запуска имитации потока данных!")
+                st.error("Выберите хотя бы одну модель для запуска потока данных.")
             else:
                 st.session_state["stream_static_baselines"] = {}
                 st.session_state["stream_dynamic_models"] = {}
                 st.session_state["stream_chart_history"] = {}
-                
-                has_unfitted_error = False
-                
-                # Фиксируем статическую и динамическую модель в абсолютно ИДЕНТИЧНЫХ условиях
-                # Берем оригинальные модели, которые впервые обучились на стартовых данных (из baseline_models)
+                st.session_state["stream_stats"] = {}
+                st.session_state["stream_finished_banner"] = None
+                st.session_state["stream_train_buffer"] = None
+
+                # Выравнивание тестовой выборки под признаки модели
                 for m_name in st.session_state["stream_monitoring"]:
-                    initial_baseline_model = st.session_state.get("baseline_models", {}).get(m_name)
-                    
-                    if initial_baseline_model:
-                        # Проверяем прозрачность: если модель пустая, генерируем ошибку и просим переобучить
-                        if not is_model_fitted(initial_baseline_model):
-                            st.error(f"❌ Критическая ошибка: Базовая модель '{m_name}' не содержит сохраненных весов обучения! Пожалуйста, переобучите её заново в боковой панели.")
-                            has_unfitted_error = True
-                            continue
-                        
-                        # Если проверка прошла, клонируем оригинальное состояние для статики и динамики
-                        st.session_state["stream_static_baselines"][m_name] = copy.deepcopy(initial_baseline_model)
-                        st.session_state["stream_dynamic_models"][m_name] = copy.deepcopy(initial_baseline_model)
-                        
-                        orig_info = st.session_state["results"].get(m_name)
-                        start_accuracy = orig_info["metrics"]["accuracy"] if orig_info else 0.5
-                        
-                        st.session_state["stream_chart_history"][m_name] = {
-                            "step": [0],
-                            "static_accuracy": [start_accuracy],
-                            "dynamic_accuracy": [start_accuracy]
-                        }
-                
-                if not has_unfitted_error:
-                    st.session_state["streaming"] = True
-                    st.session_state["stream_iteration"] = 1
-                    st.session_state["next_run_at"] = time.time() + stream_speed
-                    st.rerun()
+                    base_clf = st.session_state["baseline_models"].get(m_name)
+                    if base_clf is None or not is_model_fitted(base_clf):
+                        st.error(f"Модель '{m_name}' не содержит обученных весов. Переобучите ее в боковой панели.")
+                        continue
+
+                    # Статическая модель - неизменная замороженная копия исходного обучения
+                    st.session_state["stream_static_baselines"][m_name] = copy.deepcopy(base_clf)
+                    # Динамическая модель - адаптивная копия, стартующая с того же состояния
+                    st.session_state["stream_dynamic_models"][m_name] = copy.deepcopy(base_clf)
+
+                    # Начальная оценка на контрольном наборе
+                    exp_features = st.session_state.get("results", {}).get(m_name, {}).get("feature_names", [])
+                    test_aligned = X_test.copy()
+                    if exp_features:
+                        test_aligned = test_aligned.reindex(columns=exp_features, fill_value=0)
+
+                    t_start_lat = time.perf_counter()
+                    init_score = get_model_scores(base_clf, test_aligned)
+                    init_latency_ms = (time.perf_counter() - t_start_lat) * 1000
+                    init_pred = (init_score >= 0.5).astype(int)
+                    init_metrics = compute_metrics(y_test.values, init_pred, init_score)
+
+                    st.session_state["stream_chart_history"][m_name] = {
+                        "step": [0],
+                        "static_pr_auc": [init_metrics["pr_auc"]],
+                        "dynamic_pr_auc": [init_metrics["pr_auc"]],
+                        "static_f1": [init_metrics["f1"]],
+                        "dynamic_f1": [init_metrics["f1"]],
+                        "static_recall": [init_metrics["recall"]],
+                        "dynamic_recall": [init_metrics["recall"]],
+                        "static_latency_ms": [init_latency_ms],
+                        "dynamic_latency_ms": [init_latency_ms],
+                        "retrain_time_s": [0.0]
+                    }
+
+                    st.session_state["stream_stats"][m_name] = {
+                        "total_samples": 0,
+                        "total_batches": 0,
+                        "total_frauds": 0,
+                        "adaptations_count": 0,
+                        "last_delta_pr": 0.0,
+                        "last_retrain_s": 0.0,
+                        "last_static_latency_ms": init_latency_ms,
+                        "last_dynamic_latency_ms": init_latency_ms,
+                        "current_static_metrics": init_metrics,
+                        "current_dynamic_metrics": init_metrics
+                    }
+
+                st.session_state["streaming"] = True
+                st.session_state["stream_iteration"] = 0
+                st.session_state["next_run_at"] = time.time()
+                st.rerun()
     else:
         if st.button("⏹ ОСТАНОВИТЬ ИМИТАЦИЮ ПОТОКА", type="secondary", use_container_width=True, key="btn_stop_f2"):
             st.session_state["streaming"] = False
+
+            # Генерация официальных предложений по обновлению на основе результатов работы потока
+            proposals_generated = 0
+            for m_name in st.session_state.get("stream_monitoring", []):
+                stat_clf = st.session_state["stream_static_baselines"].get(m_name)
+                dyn_clf = st.session_state["stream_dynamic_models"].get(m_name)
+                if stat_clf and dyn_clf:
+                    exp_features = st.session_state.get("results", {}).get(m_name, {}).get("feature_names", [])
+                    test_aligned = X_test.copy()
+                    if exp_features:
+                        test_aligned = test_aligned.reindex(columns=exp_features, fill_value=0)
+
+                    s_scores = get_model_scores(stat_clf, test_aligned)
+                    s_pred = (s_scores >= 0.5).astype(int)
+                    s_metrics = compute_metrics(y_test.values, s_pred, s_scores)
+
+                    d_scores = get_model_scores(dyn_clf, test_aligned)
+                    d_pred = (d_scores >= 0.5).astype(int)
+                    d_metrics = compute_metrics(y_test.values, d_pred, d_scores)
+
+                    stats = st.session_state["stream_stats"].get(m_name, {})
+                    iters = st.session_state.get("stream_iteration", 0)
+                    adaptations = stats.get("adaptations_count", 0)
+
+                    proposal = {
+                        "id": f"{m_name}_stream_{int(time.time())}",
+                        "model_name": m_name,
+                        "clf_new": copy.deepcopy(dyn_clf),
+                        "metrics_new": d_metrics,
+                        "y_score_new": d_scores,
+                        "y_pred_new": d_pred,
+                        "metrics_ref": s_metrics,
+                        "y_score_ref": s_scores,
+                        "y_pred_ref": s_pred,
+                        "timestamp": datetime.now().strftime("%d.%m.%Y %H:%M:%S"),
+                        "accepted": None,
+                        "trigger": f"Поток (итераций: {iters}, авто-адаптаций: {adaptations})"
+                    }
+                    st.session_state["proposals"].append(proposal)
+                    proposals_generated += 1
+
+            st.session_state["stream_finished_banner"] = (
+                f"Имитация потока остановлена. За {st.session_state.get('stream_iteration', 0)} итераций "
+                f"сформировано предложений по улучшению: {proposals_generated}. "
+                "Ознакомьтесь с ними в блоке «Предложения по обновлению моделей» ниже."
+            )
             st.rerun()
 
-# Логика фоновой обработки циклов автопотока транзакций
+# ----------------- ИНФОРМАЦИОННАЯ ПАНЕЛЬ И РЕЗУЛЬТАТЫ ПОТОКА -----------------
+st.markdown("---")
+st.subheader("📊 Результаты мониторинга потока данных в реальном времени")
+
+if st.session_state.get("stream_finished_banner"):
+    st.success(f"✅ {st.session_state['stream_finished_banner']}")
+
+# Строка состояния активности потока
 if st.session_state.get("streaming", False):
-    seconds_left = st.session_state["next_run_at"] - time.time()
-    
-    timer_placeholder = st.empty()
+    seconds_left = max(0, int(st.session_state.get("next_run_at", time.time()) - time.time()) + 1)
+    st.info(
+        f"⏳ Имитация потока активна. Итерация потока #{st.session_state.get('stream_iteration', 0)} | "
+        f"Следующий пакет данных через: {seconds_left} сек."
+    )
+elif st.session_state.get("stream_iteration", 0) > 0:
+    st.info(f"⏹ Поток остановлен. Зафиксированы результаты {st.session_state.get('stream_iteration', 0)} итераций.")
+else:
+    st.info("Поток не запущен. Выберите модель и нажмите «Запустить имитацию потока».")
+
+# Вывод карточек метрик и сравнения производительности
+if st.session_state.get("stream_stats") and st.session_state.get("stream_monitoring"):
+    for m_name in st.session_state["stream_monitoring"]:
+        stats = st.session_state["stream_stats"].get(m_name)
+        if not stats:
+            continue
+
+        stat_m = stats["current_static_metrics"]
+        dyn_m = stats["current_dynamic_metrics"]
+        delta_pr = dyn_m["pr_auc"] - stat_m["pr_auc"]
+        delta_f1 = dyn_m["f1"] - stat_m["f1"]
+
+        st.markdown(f"#### 🎯 Модель: {m_name}")
+        c_m1, c_m2, c_m3, c_m4, c_m5 = st.columns(5)
+        c_m1.metric("PR-AUC (Динамика)", f"{dyn_m['pr_auc']:.4f}", delta=f"{delta_pr:+.4f} к статике")
+        c_m2.metric("PR-AUC (Статика)", f"{stat_m['pr_auc']:.4f}")
+        c_m3.metric("F1-Score (Динамика)", f"{dyn_m['f1']:.4f}", delta=f"{delta_f1:+.4f}")
+        c_m4.metric("Задержка инференса", f"{stats['last_dynamic_latency_ms']:.1f} мс", delta=f"Статика: {stats['last_static_latency_ms']:.1f} мс", delta_color="inverse")
+        c_m5.metric("Время переобучения", f"{stats['last_retrain_s']:.2f} с", delta=f"Адаптаций: {stats['adaptations_count']}")
+
+        st.caption(
+            f"Обработано транзакций: {stats['total_samples']} | Пакетов: {stats['total_batches']} | "
+            f"Мошенничеств в потоке: {stats['total_frauds']} | Успешных замен модели: {stats['adaptations_count']}"
+        )
+
+# Графики сравнения метрик и задержек
+if st.session_state.get("stream_chart_history") and st.session_state.get("stream_monitoring"):
+    for m_name in st.session_state["stream_monitoring"]:
+        h_data = st.session_state["stream_chart_history"].get(m_name)
+        if h_data and len(h_data["step"]) > 1:
+            col_g1, col_g2 = st.columns(2)
+
+            with col_g1:
+                fig_pr = go.Figure()
+                fig_pr.add_trace(go.Scatter(
+                    x=h_data["step"], y=h_data["static_pr_auc"],
+                    mode="lines+markers", name="Статическая модель (заморожена)",
+                    line=dict(color="crimson", dash="dash", width=2)
+                ))
+                fig_pr.add_trace(go.Scatter(
+                    x=h_data["step"], y=h_data["dynamic_pr_auc"],
+                    mode="lines+markers", name="Динамическая модель (адаптивная)",
+                    line=dict(color="forestgreen", width=3)
+                ))
+                fig_pr.update_layout(
+                    title=f"Сравнение PR-AUC на потоке данных ({m_name})",
+                    xaxis_title="Итерация потока",
+                    yaxis_title="PR-AUC",
+                    height=380, hovermode="x unified"
+                )
+                st.plotly_chart(fig_pr, use_container_width=True)
+
+            with col_g2:
+                fig_f1 = go.Figure()
+                fig_f1.add_trace(go.Scatter(
+                    x=h_data["step"], y=h_data["static_f1"],
+                    mode="lines+markers", name="F1 (Статическая модель)",
+                    line=dict(color="salmon", dash="dash", width=2)
+                ))
+                fig_f1.add_trace(go.Scatter(
+                    x=h_data["step"], y=h_data["dynamic_f1"],
+                    mode="lines+markers", name="F1 (Динамическая модель)",
+                    line=dict(color="dodgerblue", width=3)
+                ))
+                fig_f1.update_layout(
+                    title=f"Сравнение F1-Score на потоке данных ({m_name})",
+                    xaxis_title="Итерация потока",
+                    yaxis_title="F1-Score",
+                    height=380, hovermode="x unified"
+                )
+                st.plotly_chart(fig_f1, use_container_width=True)
+
+            # График хронометража: задержка инференса и время обучения
+            fig_time = go.Figure()
+            fig_time.add_trace(go.Scatter(
+                x=h_data["step"], y=h_data["static_latency_ms"],
+                mode="lines+markers", name="Инференс статики (мс)",
+                line=dict(color="orange", dash="dot")
+            ))
+            fig_time.add_trace(go.Scatter(
+                x=h_data["step"], y=h_data["dynamic_latency_ms"],
+                mode="lines+markers", name="Инференс динамики (мс)",
+                line=dict(color="purple", width=2)
+            ))
+            fig_time.add_trace(go.Scatter(
+                x=h_data["step"], y=h_data["retrain_time_s"],
+                mode="lines+markers", name="Время переобучения динамики (с)",
+                yaxis="y2", line=dict(color="teal", width=2)
+            ))
+            fig_time.update_layout(
+                title=f"Хронометраж и вычислительная сложность ({m_name})",
+                xaxis_title="Итерация потока",
+                yaxis=dict(title="Задержка инференса (мс)"),
+                yaxis2=dict(title="Время дообучения (с)", overlaying="y", side="right"),
+                height=350, hovermode="x unified"
+            )
+            st.plotly_chart(fig_time, use_container_width=True)
+
+            # Итоговая сводная таблица
+            if m_name in st.session_state.get("stream_stats", {}):
+                cur_s = st.session_state["stream_stats"][m_name]
+                sm = cur_s["current_static_metrics"]
+                dm = cur_s["current_dynamic_metrics"]
+                comp_df = pd.DataFrame({
+                    "Метрика / Параметр": [
+                        "PR-AUC (Основная метрика редкого класса)",
+                        "F1-Score (Гармоническое среднее)",
+                        "Полнота (Recall - доля пойманного фрода)",
+                        "Точность (Precision)",
+                        "Accuracy (Общая точность)",
+                        "Задержка инференса (мс)",
+                        "Время адаптации / дообучения (с)"
+                    ],
+                    "Статическая модель (заморожена)": [
+                        f"{sm['pr_auc']:.4f}",
+                        f"{sm['f1']:.4f}",
+                        f"{sm['recall']:.4f}",
+                        f"{sm['precision']:.4f}",
+                        f"{sm['accuracy']:.4f}",
+                        f"{cur_s['last_static_latency_ms']:.2f} мс",
+                        "0.00 с (не обучается)"
+                    ],
+                    "Динамическая модель (адаптивная)": [
+                        f"{dm['pr_auc']:.4f}",
+                        f"{dm['f1']:.4f}",
+                        f"{dm['recall']:.4f}",
+                        f"{dm['precision']:.4f}",
+                        f"{dm['accuracy']:.4f}",
+                        f"{cur_s['last_dynamic_latency_ms']:.2f} мс",
+                        f"{cur_s['last_retrain_s']:.2f} с"
+                    ],
+                    "Разница (Динамика - Статика)": [
+                        f"{(dm['pr_auc'] - sm['pr_auc']):+.4f}",
+                        f"{(dm['f1'] - sm['f1']):+.4f}",
+                        f"{(dm['recall'] - sm['recall']):+.4f}",
+                        f"{(dm['precision'] - sm['precision']):+.4f}",
+                        f"{(dm['accuracy'] - sm['accuracy']):+.4f}",
+                        f"{(cur_s['last_dynamic_latency_ms'] - cur_s['last_static_latency_ms']):+.2f} мс",
+                        f"+{cur_s['last_retrain_s']:.2f} с"
+                    ]
+                })
+                st.table(comp_df.set_index("Метрика / Параметр"))
+
+# ----------------- ФОНОВЫЙ ШАГ ПОТОКА ДАННЫХ -----------------
+if st.session_state.get("streaming", False):
+    seconds_left = st.session_state.get("next_run_at", 0) - time.time()
+
     if seconds_left > 0:
-        timer_placeholder.info(f"⏳ Имитация потока запущена. Поступление следующей порции данных через: {int(seconds_left)+1} сек. (Итерация потока #{st.session_state['stream_iteration']})")
         time.sleep(1)
         st.rerun()
     else:
-        timer_placeholder.warning("⚙️ Выполняется параллельный анализ поступающей порции данных...")
-
         try:
-            if len(st.session_state["batches"]) > 0:
+            # Извлечение очередного пакета транзакций
+            if len(st.session_state.get("batches", [])) > 0:
                 stream_batch = st.session_state["batches"].pop(0)
                 render_queue()
             else:
-                slice_size = min(1000, len(X_test))
-                stream_batch = X_test.sample(n=slice_size, random_state=int(time.time())).copy()
+                slice_size = min(int(stream_batch_size), len(X_test))
+                stream_batch = X_test.sample(n=slice_size, random_state=int(time.time() * 1000) % 100000).copy()
                 stream_batch["Class"] = y_test.loc[stream_batch.index].values
 
-            # Очистка входящего пакета от технических метаданных БД
-            X_b = stream_batch.drop(columns=["Class"])
+            # Очистка входящего пакета от технических метаданных
+            X_b = stream_batch.drop(columns=["Class"], errors="ignore")
             if "created_at" in X_b.columns:
                 X_b = X_b.drop(columns=["created_at"])
-                
-            # Принудительное хронологическое выравнивание признаков
+            y_b = stream_batch["Class"]
+
+            # Выравнивание признаков
             if st.session_state.get("results"):
                 first_m = list(st.session_state["results"].keys())[0]
                 expected_features = st.session_state["results"][first_m].get("feature_names", [])
                 if expected_features:
                     X_b = X_b.reindex(columns=expected_features, fill_value=0)
 
-            y_b = stream_batch["Class"]
+            # Формирование оценочного окна: объединение текущего пакета с контрольным срезом теста
+            # для надежного расчета PR-AUC (гарантирует наличие обоих классов)
+            ctrl_slice = min(400, len(X_test))
+            ctrl_X = X_test.sample(n=ctrl_slice, random_state=42)
+            if expected_features:
+                ctrl_X = ctrl_X.reindex(columns=expected_features, fill_value=0)
+            ctrl_y = y_test.loc[ctrl_X.index]
 
+            X_eval = pd.concat([X_b, ctrl_X], ignore_index=True)
+            y_eval = pd.concat([y_b, ctrl_y], ignore_index=True)
+
+            # Накопление обучающего буфера динамической модели
+            clean_batch = X_b.copy()
+            clean_batch["Class"] = y_b.values
+
+            if st.session_state.get("stream_train_buffer") is None:
+                st.session_state["stream_train_buffer"] = clean_batch
+            else:
+                st.session_state["stream_train_buffer"] = pd.concat(
+                    [st.session_state["stream_train_buffer"], clean_batch], ignore_index=True
+                )
+
+            # Ограничение размера скользящего обучающего окна до 4000 образцов с сохранением всех мошенничеств
+            full_buffer = st.session_state["stream_train_buffer"]
+            if len(full_buffer) > 4000:
+                frauds_in_buf = full_buffer[full_buffer["Class"] == 1]
+                legit_in_buf = full_buffer[full_buffer["Class"] == 0]
+                legit_keep = max(100, 4000 - len(frauds_in_buf))
+                sampled_legit = legit_in_buf.iloc[-legit_keep:]
+                st.session_state["stream_train_buffer"] = pd.concat([sampled_legit, frauds_in_buf], ignore_index=True)
+
+            # Обработка каждой модели
             for m_name in st.session_state.get("stream_monitoring", []):
-                # --- 1. ТЕСТ СТАТИЧЕСКОГО ЭТАЛОНА (Замороженная исходная модель) ---
                 static_model = st.session_state["stream_static_baselines"].get(m_name)
-                acc_static_score = 0.0
-                if static_model:
-                    try:
-                        s_prob = static_model.predict_proba(X_b)[:, 1] if hasattr(static_model, "predict_proba") else static_model.decision_function(X_b)
-                    except:
-                        s_prob = static_model.predict(X_b)
-                    s_pred = (s_prob >= 0.5).astype(int) if isinstance(s_prob, np.ndarray) else static_model.predict(X_b)
-                    acc_static_score = compute_metrics(y_b.values, s_pred, s_prob)["accuracy"]
-
-                # --- 2. ТЕСТ ДИНАМИЧЕСКОЙ МОДЕЛИ + АНСАМБЛЬ ЗАСЛУЖЕННЫХ ЭКСПЕРТОВ ---
                 dynamic_model = st.session_state["stream_dynamic_models"].get(m_name)
-                acc_dynamic_score = 0.0
-                
-                if dynamic_model:
+                if not static_model or not dynamic_model:
+                    continue
+
+                # 1. Замер времени инференса и метрик статической модели
+                t_s_start = time.perf_counter()
+                s_scores = get_model_scores(static_model, X_eval)
+                s_lat_ms = (time.perf_counter() - t_s_start) * 1000
+                s_pred = (s_scores >= 0.5).astype(int)
+                s_metrics = compute_metrics(y_eval.values, s_pred, s_scores)
+
+                # 2. Замер времени инференса и метрик текущей динамической модели
+                t_d_start = time.perf_counter()
+                d_scores = get_model_scores(dynamic_model, X_eval)
+                d_lat_ms = (time.perf_counter() - t_d_start) * 1000
+                d_pred = (d_scores >= 0.5).astype(int)
+                d_metrics = compute_metrics(y_eval.values, d_pred, d_scores)
+
+                # 3. Дообучение модели-кандидата на скользящем окне потока
+                train_win = st.session_state["stream_train_buffer"]
+                X_tr_win = train_win.drop(columns=["Class"])
+                y_tr_win = train_win["Class"]
+
+                t_fit_start = time.perf_counter()
+                candidate_model = instantiate_model(m_name)
+                if candidate_model is not None and len(np.unique(y_tr_win)) > 1:
                     try:
-                        d_prob = dynamic_model.predict_proba(X_b)[:, 1] if hasattr(dynamic_model, "predict_proba") else dynamic_model.decision_function(X_b)
-                    except:
-                        d_prob = dynamic_model.predict(X_b)
-                    d_pred = (d_prob >= 0.5).astype(int) if isinstance(d_prob, np.ndarray) else dynamic_model.predict(X_b)
-                    
-                    # Логическое сложение (Max Pooling) с базой правил долговременной памяти
-                    archive_experts = [exp for exp in st.session_state.get("historical_experts", []) if exp["type"] == m_name]
-                    if archive_experts:
-                        for exp in archive_experts:
-                            clf_exp = exp["model_obj"]
-                            try:
-                                exp_prob = clf_exp.predict_proba(X_b)[:, 1] if hasattr(clf_exp, "predict_proba") else clf_exp.decision_function(X_b)
-                            except:
-                                exp_prob = clf_exp.predict(X_b)
-                            exp_pred = (exp_prob >= 0.5).astype(int) if isinstance(exp_prob, np.ndarray) else clf_exp.predict(X_b)
-                            
-                            d_pred = np.maximum(d_pred, exp_pred)
-                    
-                    acc_dynamic_score = compute_metrics(y_b.values, d_pred, d_prob)["accuracy"]
+                        candidate_model.fit(X_tr_win, y_tr_win)
+                        retrain_s = time.perf_counter() - t_fit_start
 
-                # Сохраняем шаги для графика
-                if m_name not in st.session_state["stream_chart_history"]:
-                    st.session_state["stream_chart_history"][m_name] = {"step": [0], "static_accuracy": [acc_static_score], "dynamic_accuracy": [acc_dynamic_score]}
-                
-                chart_hist = st.session_state["stream_chart_history"][m_name]
-                chart_hist["step"].append(len(chart_hist["step"]))
-                chart_hist["static_accuracy"].append(acc_static_score)
-                chart_hist["dynamic_accuracy"].append(acc_dynamic_score)
+                        cand_scores = get_model_scores(candidate_model, X_eval)
+                        cand_pred = (cand_scores >= 0.5).astype(int)
+                        cand_metrics = compute_metrics(y_eval.values, cand_pred, cand_scores)
 
-                # --- 3. АВТОНОМНОЕ ДООБУЧЕНИЕ ДИНАМИЧЕСКОЙ МОДЕЛИ (Скользящее окно) ---
-                current_train = st.session_state["train_data"]
-                
-                clean_batch = X_b.copy()
-                clean_batch["Class"] = y_b.values
-                
-                updated_train = pd.concat([current_train, clean_batch], ignore_index=True)
-                if len(updated_train) > 50000:
-                    updated_train = updated_train.iloc[-50000:]
-                st.session_state["train_data"] = updated_train
+                        # Сравнение по метрике PR-AUC (Average Precision)
+                        delta_pr = cand_metrics["pr_auc"] - d_metrics["pr_auc"]
+                        if delta_pr >= auto_threshold:
+                            st.session_state["stream_dynamic_models"][m_name] = candidate_model
+                            d_metrics = cand_metrics
+                            d_lat_ms = (time.perf_counter() - t_fit_start - retrain_s) * 1000
+                            st.session_state["stream_stats"][m_name]["adaptations_count"] += 1
+                    except Exception as train_exc:
+                        retrain_s = 0.0
+                else:
+                    retrain_s = 0.0
 
-                X_train_stream = st.session_state["train_data"].drop(columns=["Class"])
-                y_train_stream = st.session_state["train_data"]["Class"]
+                # 4. Обновление истории графиков
+                if m_name in st.session_state["stream_chart_history"]:
+                    ch = st.session_state["stream_chart_history"][m_name]
+                    ch["step"].append(len(ch["step"]))
+                    ch["static_pr_auc"].append(s_metrics["pr_auc"])
+                    ch["dynamic_pr_auc"].append(d_metrics["pr_auc"])
+                    ch["static_f1"].append(s_metrics["f1"])
+                    ch["dynamic_f1"].append(d_metrics["f1"])
+                    ch["static_recall"].append(s_metrics["recall"])
+                    ch["dynamic_recall"].append(d_metrics["recall"])
+                    ch["static_latency_ms"].append(s_lat_ms)
+                    ch["dynamic_latency_ms"].append(d_lat_ms)
+                    ch["retrain_time_s"].append(retrain_s)
 
-                clf_candidate = instantiate_model(m_name)
-                if clf_candidate:
-                    clf_candidate.fit(X_train_stream, y_train_stream)
-                    try:
-                        cand_prob = clf_candidate.predict_proba(X_b)[:, 1] if hasattr(clf_candidate, "predict_proba") else clf_candidate.decision_function(X_b)
-                    except:
-                        cand_prob = clf_candidate.predict(X_b)
-                    cand_pred = (cand_prob >= 0.5).astype(int) if isinstance(cand_prob, np.ndarray) else clf_candidate.predict(X_b)
-                    cand_acc = compute_metrics(y_b.values, cand_pred, cand_prob)["accuracy"]
-
-                    if (cand_acc - acc_dynamic_score) >= auto_threshold:
-                        st.session_state["stream_dynamic_models"][m_name] = clf_candidate
+                # 5. Обновление статистики
+                if m_name in st.session_state["stream_stats"]:
+                    st_entry = st.session_state["stream_stats"][m_name]
+                    st_entry["total_samples"] += len(stream_batch)
+                    st_entry["total_batches"] += 1
+                    st_entry["total_frauds"] += int(y_b.sum())
+                    st_entry["last_delta_pr"] = d_metrics["pr_auc"] - s_metrics["pr_auc"]
+                    st_entry["last_retrain_s"] = retrain_s
+                    st_entry["last_static_latency_ms"] = s_lat_ms
+                    st_entry["last_dynamic_latency_ms"] = d_lat_ms
+                    st_entry["current_static_metrics"] = s_metrics
+                    st_entry["current_dynamic_metrics"] = d_metrics
 
             st.session_state["stream_iteration"] += 1
             st.session_state["next_run_at"] = time.time() + stream_speed
             st.rerun()
 
-        except Exception as str_err:
-            st.error(f"Сбой симуляции автопотока: {str_err}")
+        except Exception as stream_err:
+            st.error(f"Сбой в цикле потока: {stream_err}")
             st.session_state["streaming"] = False
-
-# Отрисовка графиков сравнения эффективности двух подходов в реальном времени
-st.markdown("---")
-st.subheader("📊 Результаты эксперимента на динамическом потоке транзакций")
-
-if st.session_state.get("stream_chart_history") and st.session_state.get("stream_monitoring"):
-    for m_name in st.session_state["stream_monitoring"]:
-        h_data = st.session_state["stream_chart_history"].get(m_name)
-        if h_data and len(h_data["step"]) > 1:
-            fig_ab = go.Figure()
-            fig_ab.add_trace(go.Scatter(
-                x=h_data["step"], y=h_data["static_accuracy"],
-                mode='lines+markers', name='Замороженная модель (Исходная статика из НИР)',
-                line=dict(color='crimson', dash='dash', width=2)
-            ))
-            fig_ab.add_trace(go.Scatter(
-                x=h_data["step"], y=h_data["dynamic_accuracy"],
-                mode='lines+markers', name='Адаптивная модель (Динамика + Ансамбль экспертов)',
-                line=dict(color='forestgreen', width=4)
-            ))
-            fig_ab.update_layout(
-                title=f"Сравнение изменения метрики Accuracy на потоке данных для {m_name}",
-                xaxis_title="Итерация симуляции (Поступающие пакеты)",
-                yaxis_title="Accuracy", height=400, hovermode="x unified"
-            )
-            st.plotly_chart(fig_ab, use_container_width=True)
-else:
-    st.info("Активируйте симуляцию автопотока для накопления сравнительных данных и построения графиков деградации.")
-
 
 # ====================================================================================
 #         🗄️ УПРАВЛЕНИЕ АРХИВОМ СТАРЫХ УСПЕШНЫХ МОДЕЛЕЙ (АНСАМБЛЬ ЭКСПЕРТОВ)
@@ -995,7 +1260,7 @@ else:
     for prop in reversed(st.session_state["proposals"]):
         pid = prop["id"]
         name = prop["model_name"]
-        st.subheader(f"Предложение: {name} — {prop['timestamp']} (trigger={prop.get('trigger','unknown')})")
+        st.subheader(f"Предложение: {name} - {prop['timestamp']} (trigger={prop.get('trigger','unknown')})")
         new = prop["metrics_new"]
         ref = prop["metrics_ref"]
 
@@ -1046,12 +1311,12 @@ else:
         if prop["y_pred_ref"] is not None:
             try:
                 cm_ref = confusion_matrix(y_test.values, prop["y_pred_ref"])
-                cm_col1.plotly_chart(plotly_cm(cm_ref, "Матрица ошибок — старая"), use_container_width=True, key=f"cm_ref_{pid}")
+                cm_col1.plotly_chart(plotly_cm(cm_ref, "Матрица ошибок - старая"), use_container_width=True, key=f"cm_ref_{pid}")
             except Exception:
                 cm_col1.info("Старая матрица недоступна.")
         try:
             cm_new = confusion_matrix(y_test.values, prop["y_pred_new"])
-            cm_col2.plotly_chart(plotly_cm(cm_new, "Матрица ошибок — новая"), use_container_width=True, key=f"cm_new_{pid}")
+            cm_col2.plotly_chart(plotly_cm(cm_new, "Матрица ошибок - новая"), use_container_width=True, key=f"cm_new_{pid}")
         except Exception:
             cm_col2.info("Новая матрица недоступна.")
 
@@ -1102,7 +1367,7 @@ else:
             rej_ph.info("Предложение отклонено.")
             acc_ph.empty()
 
-# ---------------- Deployed models ----------------
+# ---------------- Развернутые обновленные модели ----------------
 st.markdown("---")
 st.header("Принятые обновленные модели")
 if st.session_state.get("deployed"):

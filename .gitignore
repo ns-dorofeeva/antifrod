@@ -28,3 +28,9 @@ Thumbs.db
 build/
 dist/
 *.egg-info/
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+

@@ -1,0 +1,98 @@
+# src/metrics.py
+"""
+Модуль расчета метрик качества моделей и интерактивной визуализации Plotly.
+"""
+
+import numpy as np
+import plotly.graph_objects as go
+from sklearn.metrics import (
+    accuracy_score, precision_score, recall_score, f1_score,
+    roc_auc_score, roc_curve,
+    precision_recall_curve, average_precision_score
+)
+
+
+def compute_metrics(y_true, y_pred, y_score):
+    # Расчет метрик бинарной классификации для несбалансированных данных
+    acc = accuracy_score(y_true, y_pred)
+    prec = precision_score(y_true, y_pred, zero_division=0)
+    rec = recall_score(y_true, y_pred, zero_division=0)
+    f1 = f1_score(y_true, y_pred, zero_division=0)
+    try:
+        roc_auc = roc_auc_score(y_true, y_score)
+    except Exception:
+        roc_auc = float("nan")
+    try:
+        pr_auc = average_precision_score(y_true, y_score)
+    except Exception:
+        pr_auc = float("nan")
+    return {
+        "accuracy": acc,
+        "precision": prec,
+        "recall": rec,
+        "f1": f1,
+        "roc_auc": roc_auc,
+        "pr_auc": pr_auc
+    }
+
+
+def get_model_scores(clf, X):
+    # Извлечение непрерывных оценок вероятности положительного класса
+    try:
+        if hasattr(clf, "predict_proba"):
+            return clf.predict_proba(X)[:, 1]
+        elif hasattr(clf, "decision_function"):
+            score = clf.decision_function(X)
+            denom = max(1e-9, float(score.max() - score.min()))
+            return (score - score.min()) / denom
+    except Exception:
+        pass
+    pred = clf.predict(X)
+    return np.asarray(pred, dtype=float)
+
+
+def plotly_roc(y_true, y_score, title):
+    # Построение ROC-кривой с расчетом площади под кривой (ROC-AUC)
+    try:
+        fpr, tpr, _ = roc_curve(y_true, y_score)
+        auc = roc_auc_score(y_true, y_score)
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=fpr, y=tpr, mode="lines", name=f"AUC={auc:.4f}"))
+        fig.add_trace(go.Scatter(x=[0, 1], y=[0, 1], mode="lines", line=dict(dash="dash"), showlegend=False))
+        fig.update_layout(title=title, xaxis_title="FPR", yaxis_title="TPR", height=420)
+        return fig
+    except Exception:
+        fig = go.Figure()
+        fig.add_annotation(text="ROC: ошибка построения", x=0.5, y=0.5, showarrow=False)
+        return fig
+
+
+def plotly_pr(y_true, y_score, title):
+    # Построение Precision-Recall кривой с расчетом PR-AUC (Average Precision)
+    try:
+        prec, rec, _ = precision_recall_curve(y_true, y_score)
+        ap = average_precision_score(y_true, y_score)
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=rec, y=prec, mode="lines", name=f"AP={ap:.4f}"))
+        fig.update_layout(
+            title=title,
+            xaxis_title="Recall",
+            yaxis_title="Precision",
+            height=420,
+            showlegend=True
+        )
+        return fig
+    except Exception:
+        fig = go.Figure()
+        fig.add_annotation(text="PR: ошибка построения", x=0.5, y=0.5, showarrow=False)
+        return fig
+
+
+def plotly_cm(cm, title):
+    # Тепловая карта матрицы ошибок классификации
+    z = cm.astype(int)
+    x = ["Предсказано 0\n(легитимно)", "Предсказано 1\n(фрод)"]
+    y = ["Истинно 0\n(легитимно)", "Истинно 1\n(фрод)"]
+    fig = go.Figure(data=go.Heatmap(z=z, x=x, y=y, colorscale="Blues", text=z, texttemplate="%{text}"))
+    fig.update_layout(title=title, height=420)
+    return fig

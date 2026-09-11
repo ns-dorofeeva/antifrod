@@ -8,24 +8,19 @@ import numpy as np
 
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import LogisticRegression
-from sklearn.ensemble import RandomForestClassifier, HistGradientBoostingClassifier
-from sklearn.svm import SVC
-from sklearn.neighbors import KNeighborsClassifier
-from sklearn.metrics import (
-    accuracy_score, precision_score, recall_score, f1_score,
-    roc_auc_score, roc_curve,
-    precision_recall_curve, average_precision_score,
-    confusion_matrix
-)
-
+from sklearn.metrics import confusion_matrix
 import plotly.graph_objects as go
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from dotenv import load_dotenv
 
 import scipy.stats as stats
 import copy  # Нужен для глубокого копирования базовой модели
+
+# Импорт модулей чистой архитектуры проекта
+from src.metrics import compute_metrics, get_model_scores, plotly_roc, plotly_pr, plotly_cm
+from src.models import instantiate_model, is_model_fitted
+from src.db import get_engine
 
 load_dotenv()
 
@@ -152,95 +147,7 @@ def load_df(filelike):
 def safe_to_numeric(series):
     return pd.to_numeric(series, errors='coerce').fillna(0)
 
-def compute_metrics(y_true, y_pred, y_score):
-    acc = accuracy_score(y_true, y_pred)
-    prec = precision_score(y_true, y_pred, zero_division=0)
-    rec = recall_score(y_true, y_pred, zero_division=0)
-    f1 = f1_score(y_true, y_pred, zero_division=0)
-    try:
-        roc_auc = roc_auc_score(y_true, y_score)
-    except Exception:
-        roc_auc = float("nan")
-    try:
-        pr_auc = average_precision_score(y_true, y_score)
-    except Exception:
-        pr_auc = float("nan")
-    return {"accuracy": acc, "precision": prec, "recall": rec, "f1": f1, "roc_auc": roc_auc, "pr_auc": pr_auc}
-
-def get_model_scores(clf, X):
-    # Получение вероятностей положительного класса или непрерывных оценок решающей функции
-    try:
-        if hasattr(clf, "predict_proba"):
-            return clf.predict_proba(X)[:, 1]
-        elif hasattr(clf, "decision_function"):
-            score = clf.decision_function(X)
-            denom = max(1e-9, float(score.max() - score.min()))
-            return (score - score.min()) / denom
-    except Exception:
-        pass
-    pred = clf.predict(X)
-    return np.asarray(pred, dtype=float)
-
-def is_model_fitted(model_obj):
-    # Проверка наличия обученных весов у модели scikit-learn
-    return hasattr(model_obj, "classes_") or hasattr(model_obj, "estimators_") or hasattr(model_obj, "coef_")
-
-def instantiate_model(name):
-    if name == "Logistic Regression":
-        # 10000 итераций гарантируют сходимость даже на сложных смещенных подвыборках
-        return LogisticRegression(max_iter=10000, class_weight="balanced", random_state=random_state)
-    if name == "Random Forest":
-        return RandomForestClassifier(n_estimators=200, class_weight="balanced", random_state=random_state, n_jobs=-1)
-    if name == "SVM":
-        return SVC(probability=True, class_weight="balanced", random_state=random_state)
-    if name == "KNN":
-        return KNeighborsClassifier(n_neighbors=5, n_jobs=-1)
-    if name == "Gradient Boosting":
-        return HistGradientBoostingClassifier(max_iter=200, early_stopping=True, random_state=random_state)
-    return None
-
-def plotly_roc(y_true, y_score, title):
-    try:
-        fpr, tpr, _ = roc_curve(y_true, y_score)
-        auc = roc_auc_score(y_true, y_score)
-        fig = go.Figure()
-        fig.add_trace(go.Scatter(x=fpr, y=tpr, mode="lines", name=f"AUC={auc:.4f}"))
-        fig.add_trace(go.Scatter(x=[0,1], y=[0,1], mode="lines", line=dict(dash="dash"), showlegend=False))
-        fig.update_layout(title=title, xaxis_title="FPR", yaxis_title="TPR", height=420)
-        return fig
-    except Exception:
-        fig = go.Figure()
-        fig.add_annotation(text="ROC: error", x=0.5, y=0.5, showarrow=False)
-        return fig
-
-def plotly_pr(y_true, y_score, title):
-    try:
-        prec, rec, _ = precision_recall_curve(y_true, y_score)
-        ap = average_precision_score(y_true, y_score)
-        fig = go.Figure()
-        fig.add_trace(go.Scatter(x=rec, y=prec, mode="lines", name=f"AP={ap:.4f}"))
-        
-        # ДОБАВЛЕНО: showlegend=True принудительно выводит легенду для одной линии
-        fig.update_layout(
-            title=title, 
-            xaxis_title="Recall", 
-            yaxis_title="Precision", 
-            height=420, 
-            showlegend=True
-        )
-        return fig
-    except Exception:
-        fig = go.Figure()
-        fig.add_annotation(text="PR: error", x=0.5, y=0.5, showarrow=False)
-        return fig
-
-def plotly_cm(cm, title):
-    z = cm.astype(int)
-    x = ["Pred 0\n(legit)", "Pred 1\n(fraud)"]
-    y = ["True 0\n(legit)", "True 1\n(fraud)"]
-    fig = go.Figure(data=go.Heatmap(z=z, x=x, y=y, colorscale="Blues", text=z, texttemplate="%{text}"))
-    fig.update_layout(title=title, height=420)
-    return fig
+# Вспомогательные функции метрик и моделей импортированы из пакета src
 
 # ---------------- Загрузка набора данных ----------------
 if upload is None:
@@ -313,14 +220,6 @@ if effective_drop:
     effective_drop = [c for c in effective_drop if c != "Class"]
     X_full = X_full.drop(columns=[c for c in effective_drop if c in X_full.columns], errors='ignore')
 
-if effective_scale:
-    scaler = StandardScaler()
-    cols_to_scale = [c for c in effective_scale if c in X_full.columns]
-    for c in cols_to_scale:
-        X_full[c] = safe_to_numeric(X_full[c])
-    if cols_to_scale:
-        X_full[cols_to_scale] = scaler.fit_transform(X_full[cols_to_scale])
-
 non_num = X_full.select_dtypes(include=['object','category']).columns.tolist()
 if non_num:
     st.warning(f"Будут удалены нечисловые поля (после выбранных операций): {non_num}")
@@ -330,6 +229,20 @@ if non_num:
 X_train_full, X_test, y_train_full, y_test = train_test_split(
     X_full, y_full, test_size=test_size, stratify=y_full, random_state=random_state
 )
+
+# Корректное масштабирование без утечки данных (Data Leakage):
+# Скалер обучается (fit) строго на обучающей выборке X_train_full,
+# а к тестовой выборке X_test применяется исключительно трансформация (transform).
+if effective_scale:
+    scaler = StandardScaler()
+    cols_to_scale = [c for c in effective_scale if c in X_train_full.columns]
+    for c in cols_to_scale:
+        X_train_full[c] = safe_to_numeric(X_train_full[c])
+        X_test[c] = safe_to_numeric(X_test[c])
+    if cols_to_scale:
+        X_train_full[cols_to_scale] = scaler.fit_transform(X_train_full[cols_to_scale])
+        X_test[cols_to_scale] = scaler.transform(X_test[cols_to_scale])
+    st.session_state["scaler"] = scaler
 
 # Посчитаем какие столбцы были удалены/исключены при предобработке (для информирования пользователя)
 # Игнорируем 'Class' при подсчёте удалённых столбцов - её мы всегда выносим в y и не считаем предобработкой
@@ -657,7 +570,7 @@ if st.session_state.get("monitoring"):
         with cols_m_sliders[idx_ms]:
             manual_thresholds[m_name] = st.slider(
                 f"Порог Δ PR-AUC ({m_name})", 
-                0.001, 0.1, 0.01, 0.001, 
+                0.001, 0.3, 0.01, 0.001, 
                 key=f"manual_th_slider_{m_name}"
             )
 
@@ -753,9 +666,11 @@ trained_available = [m for m, clf in st.session_state.get("baseline_models", {})
 
 if trained_available:
     st.multiselect(
-        "Выберите модель для запуска имитации потока данных:",
+        "Выберите модели для запуска потока данных (рекомендуется не более 2 моделей):",
         options=trained_available,
-        key="stream_monitor_widget"
+        max_selections=2,
+        key="stream_monitor_widget",
+        help="Ограничение выбора до 2 моделей защищает процессор от перегрузки при непрерывном переобучении."
     )
     st.session_state["stream_monitoring"] = st.session_state.get("stream_monitor_widget", []) or []
 else:
@@ -980,31 +895,45 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                 )
                 st.plotly_chart(fig_f1, use_container_width=True)
 
-            # График хронометража: задержка инференса и время обучения
-            fig_time = go.Figure()
-            fig_time.add_trace(go.Scatter(
-                x=h_data["step"], y=h_data["static_latency_ms"],
-                mode="lines+markers", name="Инференс статики (мс)",
-                line=dict(color="orange", dash="dot")
-            ))
-            fig_time.add_trace(go.Scatter(
-                x=h_data["step"], y=h_data["dynamic_latency_ms"],
-                mode="lines+markers", name="Инференс динамики (мс)",
-                line=dict(color="purple", width=2)
-            ))
-            fig_time.add_trace(go.Scatter(
-                x=h_data["step"], y=h_data["retrain_time_s"],
-                mode="lines+markers", name="Время переобучения динамики (с)",
-                yaxis="y2", line=dict(color="teal", width=2)
-            ))
-            fig_time.update_layout(
-                title=f"Хронометраж и вычислительная сложность ({m_name})",
-                xaxis_title="Итерация потока",
-                yaxis=dict(title="Задержка инференса (мс)"),
-                yaxis2=dict(title="Время дообучения (с)", overlaying="y", side="right"),
-                height=350, hovermode="x unified"
-            )
-            st.plotly_chart(fig_time, use_container_width=True)
+            # Два раздельных и интуитивно понятных графика производительности
+            col_t1, col_t2 = st.columns(2)
+
+            with col_t1:
+                # График 1: Скорость отклика моделей (задержка выдачи предсказания)
+                fig_lat = go.Figure()
+                fig_lat.add_trace(go.Scatter(
+                    x=h_data["step"], y=h_data["static_latency_ms"],
+                    mode="lines+markers", name="Статическая модель (мс)",
+                    line=dict(color="crimson", dash="dot", width=2)
+                ))
+                fig_lat.add_trace(go.Scatter(
+                    x=h_data["step"], y=h_data["dynamic_latency_ms"],
+                    mode="lines+markers", name="Динамическая модель (мс)",
+                    line=dict(color="dodgerblue", width=3)
+                ))
+                fig_lat.update_layout(
+                    title=f"Задержка инференса: Статика vs Динамика ({m_name})",
+                    xaxis_title="Итерация потока",
+                    yaxis_title="Время отклика (миллисекунды)",
+                    height=340, hovermode="x unified"
+                )
+                st.plotly_chart(fig_lat, use_container_width=True)
+
+            with col_t2:
+                # График 2: Вычислительная стоимость переобучения динамической модели
+                fig_retrain = go.Figure()
+                fig_retrain.add_trace(go.Bar(
+                    x=h_data["step"], y=h_data["retrain_time_s"],
+                    name="Время адаптации динамики (с)",
+                    marker_color="teal"
+                ))
+                fig_retrain.update_layout(
+                    title=f"Время дообучения динамической модели ({m_name})",
+                    xaxis_title="Итерация потока",
+                    yaxis_title="Длительность обучения (секунды)",
+                    height=340, hovermode="x unified"
+                )
+                st.plotly_chart(fig_retrain, use_container_width=True)
 
             # Итоговая сводная таблица
             if m_name in st.session_state.get("stream_stats", {}):
@@ -1206,33 +1135,48 @@ st.header("🗄️ Управление архивом моделей")
 experts_archive = st.session_state.get("historical_experts", [])
 
 if experts_archive:
-    type_counts = {}
-    for exp in experts_archive:
-        type_counts[exp["type"]] = type_counts.get(exp["type"], 0) + 1
-
-    st.write("**Текущий состав долговременной памяти системы:**")
-    st.json(type_counts)
+    st.write(f"**В долговременной памяти сохранено версий моделей: {len(experts_archive)}**")
+    
+    archive_rows = []
+    for idx, exp in enumerate(reversed(experts_archive), start=1):
+        m = exp.get("metrics") or {}
+        pr_val = f"{m.get('pr_auc', 0.0):.4f}" if m else " - "
+        f1_val = f"{m.get('f1', 0.0):.4f}" if m else " - "
+        acc_val = f"{m.get('accuracy', 0.0):.4f}" if m else " - "
+        archive_rows.append({
+            "№": idx,
+            "Алгоритм": exp["type"],
+            "Дата архивации": exp.get("timestamp", " - "),
+            "PR-AUC": pr_val,
+            "F1-Score": f1_val,
+            "Accuracy": acc_val,
+            "Примечание": exp.get("version_note", "Предыдущая версия модели")
+        })
+    
+    st.dataframe(pd.DataFrame(archive_rows).set_index("№"), use_container_width=True)
 
     col_del1, col_del2, col_del3 = st.columns([2, 2, 1])
-    
     with col_del1:
+        type_counts = {}
+        for exp in experts_archive:
+            type_counts[exp["type"]] = type_counts.get(exp["type"], 0) + 1
         del_type = st.selectbox("Алгоритм для очистки", list(type_counts.keys()))
     with col_del2:
-        del_count = st.number_input("Удалить N старых моделей", min_value=1, max_value=type_counts.get(del_type, 1), value=1)
+        del_count = st.number_input("Удалить N старых версий", min_value=1, max_value=type_counts.get(del_type, 1), value=1)
     with col_del3:
         st.write("") 
         if st.button("🗑️ Удалить", use_container_width=True):
             indices_of_type = [i for i, exp in enumerate(experts_archive) if exp["type"] == del_type]
-            indices_of_type.sort(key=lambda i: experts_archive[i]["timestamp"])
+            indices_of_type.sort(key=lambda i: experts_archive[i].get("timestamp", ""))
             to_remove = set(indices_of_type[:del_count])
             
             st.session_state["historical_experts"] = [
                 exp for i, exp in enumerate(experts_archive) if i not in to_remove
             ]
-            st.success(f"Успешно удалено {del_count} старых моделей типа '{del_type}'.")
+            st.success(f"Удалено {del_count} архивных версий алгоритма '{del_type}'.")
             st.rerun()
 else:
-    st.info("Архив пуст. Модели будут добавлены сюда автоматически при принятии предложений об обновлении.")
+    st.info("Архив пуст. При нажатии кнопки «Принять обновление» в блоке предложений ниже, старая версия модели автоматически сохранится сюда для истории и возможности отката.")
 
 
 # ====================================================================================
@@ -1320,12 +1264,26 @@ else:
             if pid not in accepted_list:
                 st.session_state["accepted_props"] = accepted_list + [pid]
             
-            if name in st.session_state["deployed"]:
+            # Надежное сохранение предыдущей активной модели в долговременный архив
+            old_model_info = None
+            if name in st.session_state.get("deployed", {}):
                 old_model_info = st.session_state["deployed"][name]
+            elif name in st.session_state.get("results", {}):
+                old_model_info = st.session_state["results"][name]
+            elif name in st.session_state.get("baseline_models", {}):
+                old_model_info = {
+                    "model_obj": st.session_state["baseline_models"][name],
+                    "metrics": prop.get("metrics_ref", {}),
+                    "timestamp": "Исходное обучение"
+                }
+
+            if old_model_info and "model_obj" in old_model_info:
                 expert_record = {
                     "type": name,
                     "model_obj": copy.deepcopy(old_model_info["model_obj"]),
-                    "timestamp": old_model_info.get("timestamp", datetime.utcnow().strftime("%d.%m.%Y %H:%M:%S"))
+                    "metrics": old_model_info.get("metrics", prop.get("metrics_ref", {})),
+                    "timestamp": old_model_info.get("timestamp", datetime.now().strftime("%d.%m.%Y %H:%M:%S")),
+                    "version_note": f"Заменена на новую версию при принятии предложения {pid}"
                 }
                 st.session_state["historical_experts"].append(expert_record)
 

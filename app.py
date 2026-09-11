@@ -34,14 +34,6 @@ st.title("Обнаружение мошенничества")
 
 _HAS_AUTORE = False
 
-# Подключение библиотеки LightGBM при ее наличии
-has_lightgbm = False
-try:
-    import lightgbm as lgb  # подавление предупреждений типизации
-    has_lightgbm = True
-except Exception:
-    has_lightgbm = False
-
 # ---------------- Боковая панель параметров ----------------
 st.sidebar.header("Параметры")
 upload = st.sidebar.file_uploader("Загрузить CSV-файл", type=["csv"], key="upload_csv")
@@ -49,9 +41,6 @@ test_size = st.sidebar.slider("Доля тестовой выборки", 0.1, 0
 random_state = st.sidebar.number_input("Random state", value=42, step=1, key="random_state_sidebar")
 
 model_choices = ["Logistic Regression", "Random Forest", "SVM", "KNN", "Gradient Boosting"]
-if has_lightgbm:
-    model_choices.append("LightGBM (если установлен)")
-
 models_to_run = st.sidebar.multiselect("Выберите модели для обучения", model_choices, default=[], key="models_to_run_sidebar")
 
 st.sidebar.markdown("**Производительность**")
@@ -208,8 +197,6 @@ def instantiate_model(name):
         return KNeighborsClassifier(n_neighbors=5, n_jobs=-1)
     if name == "Gradient Boosting":
         return HistGradientBoostingClassifier(max_iter=200, early_stopping=True, random_state=random_state)
-    if name == "LightGBM (если установлен)" and has_lightgbm:
-        return lgb.LGBMClassifier(n_estimators=200, random_state=random_state)
     return None
 
 def plotly_roc(y_true, y_score, title):
@@ -416,7 +403,7 @@ if run_button:
                 else:
                     Xtr, ytr = Xtr_full, ytr_full
 
-                heavy = name in ("SVM", "KNN", "Gradient Boosting", "LightGBM (если установлен)")
+                heavy = name in ("SVM", "KNN", "Gradient Boosting")
                 if heavy and use_subsample and 0 < subsample_frac < 1.0:
                     Xtr, _, ytr, _ = train_test_split(Xtr, ytr, train_size=float(subsample_frac), stratify=ytr, random_state=random_state)
 

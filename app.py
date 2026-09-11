@@ -8,10 +8,14 @@ import numpy as np
 
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import confusion_matrix
+from sklearn.metrics import (
+    confusion_matrix,
+    roc_curve, roc_auc_score,
+    precision_recall_curve, average_precision_score
+)
 import plotly.graph_objects as go
 
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 from dotenv import load_dotenv
 
 import scipy.stats as stats

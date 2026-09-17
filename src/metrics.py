@@ -36,6 +36,20 @@ def compute_metrics(y_true, y_pred, y_score):
     }
 
 
+def find_optimal_threshold(y_true, y_score):
+    # Поиск порога классификации, максимизирующего метрику F1-Score при редком классе
+    try:
+        prec, rec, thresholds = precision_recall_curve(y_true, y_score)
+        f1_arr = 2 * (prec * rec) / np.maximum(1e-9, (prec + rec))
+        if len(thresholds) > 0 and len(f1_arr) > 0:
+            best_idx = int(np.nanargmax(f1_arr))
+            if best_idx < len(thresholds):
+                return float(thresholds[best_idx]), float(f1_arr[best_idx])
+    except Exception:
+        pass
+    return 0.5, 0.0
+
+
 def get_model_scores(clf, X):
     # Извлечение непрерывных оценок вероятности положительного класса
     try:

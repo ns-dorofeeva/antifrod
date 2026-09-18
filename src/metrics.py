@@ -52,6 +52,12 @@ def find_optimal_threshold(y_true, y_score):
 
 def get_model_scores(clf, X):
     # Извлечение непрерывных оценок вероятности положительного класса
+    # Защита от несовпадения признаков (например, наличие Time или несоответствие колонок)
+    if hasattr(X, "columns") and hasattr(clf, "feature_names_in_"):
+        expected_cols = list(clf.feature_names_in_)
+        if list(X.columns) != expected_cols:
+            X = X.reindex(columns=expected_cols, fill_value=0)
+
     try:
         if hasattr(clf, "predict_proba"):
             return clf.predict_proba(X)[:, 1]

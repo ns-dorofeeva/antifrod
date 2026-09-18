@@ -24,7 +24,7 @@ import copy  # Нужен для глубокого копирования ба�
 # Импорт модулей чистой архитектуры проекта
 from src.metrics import compute_metrics, get_model_scores, plotly_roc, plotly_pr, plotly_cm, find_optimal_threshold
 from src.models import instantiate_model, is_model_fitted
-from src.db import get_engine
+#from src.db import get_engine
 
 load_dotenv()
 
@@ -65,7 +65,13 @@ models_to_run = st.sidebar.multiselect("Выберите модели для о�
 st.sidebar.markdown("**Производительность**")
 max_train_samples = st.sidebar.number_input("Максимум образцов для обучения (0 = без ограничения)", value=50000, step=1000, key="max_train_samples")
 use_subsample = st.sidebar.checkbox("Субсемплирование тяжёлых моделей (SVM/KNN)", value=True, key="use_subsample")
-subsample_frac = st.sidebar.slider("Доля при субсемплирования", 0.1, 1.0, 0.5, 0.05, key="subsample_frac")
+subsample_frac = st.sidebar.slider(
+    "Доля выборки для обучения тяжёлых моделей",
+    0.10, 0.95, 0.50, 0.05,
+    key="subsample_frac",
+    disabled=not use_subsample,
+    help="Какая часть обучающей выборки останется для обучения тяжёлых алгоритмов (SVM/KNN). Ограничено до 0.95 для обеспечения эффекта ускорения."
+)
 
 # блокируем запуск ручного обучения и кнопку закрыть, если автопоток активен
 run_button = st.sidebar.button("Обучить и оценить модели последовательно", key="run_models", disabled=st.session_state.get("streaming", False))
@@ -99,6 +105,10 @@ if "stream_static_baselines" not in st.session_state:
     st.session_state["stream_static_baselines"] = {}
 if "stream_chart_history" not in st.session_state:
     st.session_state["stream_chart_history"] = {}
+if "fraud_memory_coreset" not in st.session_state:
+    st.session_state["fraud_memory_coreset"] = None
+if "feature_names" not in st.session_state:
+    st.session_state["feature_names"] = []
 
 # Переменные состояния режима имитации потока данных
 if "streaming" not in st.session_state:
@@ -294,6 +304,10 @@ if st.session_state.get("preproc_applied", False):
         tdf = X_train_full.copy()
         tdf["Class"] = y_train_full.values
         st.session_state["train_data"] = tdf
+        st.session_state["feature_names"] = list(X_train_full.columns)
+        # Инициализация золотого фонда мошенничества из обучающей выборки
+        frauds_init = tdf[tdf["Class"] == 1].copy().reset_index(drop=True)
+        st.session_state["fraud_memory_coreset"] = frauds_init
         st.session_state["preproc_signature"] = cur_signature
         st.info("train_data обновлена на основе текущей предобработки. Переобучите модели (кнопка в боковой панели).")
 
@@ -391,6 +405,8 @@ if run_button:
                     "feature_names": list(Xtr.columns) if hasattr(Xtr, "columns") else []
                 }
                 st.session_state["results"][name] = info
+                if hasattr(Xtr, "columns"):
+                    st.session_state["feature_names"] = list(Xtr.columns)
 
                 # ---> ФИКСИРУЕМ БАЗОВУЮ МОДЕЛЬ ДЛЯ ЧЕСТНОГО ЭКСПЕРИМЕНТА <---
                 st.session_state["baseline_models"][name] = copy.deepcopy(clf)
@@ -462,14 +478,116 @@ if st.session_state["results"]:
 else:
     st.info("Пока нет сохранённых результатов - обучите модели в боковой панели.")
 
-# ---------------- Самообучение: моделирование и загрузка пакетов ----------------
+# ---------------- Самообучение: синтетическое моделирование и загрузка пакетов ----------------
+def generate_synthetic_batch(base_df, n_samples=1000, fraud_ratio=0.015, noise_level=0.08, random_state=None):
+    # Генерация синтетического пакета с добавлением реалистичного шума и дрейфа мошенничества
+    rng = np.random.default_rng(random_state)
+    if "Class" in base_df.columns:
+        legit_src = base_df[base_df["Class"] == 0]
+        fraud_src = base_df[base_df["Class"] == 1]
+    else:
+        legit_src = base_df
+        fraud_src = pd.DataFrame()
+
+    n_fraud = max(1, int(n_samples * fraud_ratio))
+    n_legit = max(1, n_samples - n_fraud)
+
+    # Легитимные транзакции с добавлением умеренного гауссовского шума
+    if len(legit_src) > 0:
+        legit_sample = legit_src.sample(n=n_legit, replace=True, random_state=random_state).copy()
+        num_cols = [c for c in legit_sample.select_dtypes(include=[np.number]).columns if c != "Class"]
+        stds = legit_sample[num_cols].std().replace(0, 1.0)
+        noise = rng.normal(0, noise_level, size=(n_legit, len(num_cols))) * stds.values
+        legit_sample[num_cols] += noise
+        legit_sample["Class"] = 0
+    else:
+        legit_sample = pd.DataFrame()
+
+    # Мошеннические транзакции с реалистичным дрейфом ключевых паттернов
+    if len(fraud_src) > 0:
+        fraud_sample = fraud_src.sample(n=n_fraud, replace=True, random_state=random_state).copy()
+        num_cols = [c for c in fraud_sample.select_dtypes(include=[np.number]).columns if c != "Class"]
+        stds = fraud_sample[num_cols].std().replace(0, 1.0)
+        drift = rng.normal(0.08, noise_level * 1.5, size=(n_fraud, len(num_cols))) * stds.values
+        fraud_sample[num_cols] += drift
+        fraud_sample["Class"] = 1
+    elif len(legit_sample) > 0:
+        fraud_sample = legit_src.sample(n=n_fraud, replace=True, random_state=random_state).copy()
+        num_cols = [c for c in fraud_sample.select_dtypes(include=[np.number]).columns if c != "Class"]
+        fraud_sample[num_cols] += rng.normal(2.5, 1.0, size=(n_fraud, len(num_cols)))
+        fraud_sample["Class"] = 1
+    else:
+        fraud_sample = pd.DataFrame()
+
+    res_df = pd.concat([legit_sample, fraud_sample], ignore_index=True)
+    return res_df.sample(frac=1.0, random_state=random_state).reset_index(drop=True)
+
 st.markdown("---")
 st.header("Добавить пакет для самообучения")
-sim_frac = st.slider("Доля тестовой выборки для симуляции пакета", 0.01, 0.5, 0.05, 0.01, key="sim_frac")
-c1, c2 = st.columns([1,1])
+c1, c2 = st.columns([1, 1])
+
+with c1:
+    batch_upload = st.file_uploader(
+        "Загрузить CSV пакет (необходимо подгружать размеченные данные с колонкой 'Class')",
+        type=["csv"],
+        key="batch_csv_upload"
+    )
+
+with c2:
+    st.markdown("**Синтетическое моделирование пакета**")
+    synth_col1, synth_col2 = st.columns(2)
+    with synth_col1:
+        synth_n = st.number_input("Строк в пакете", min_value=100, max_value=10000, value=1000, step=100, key="synth_n_input")
+    with synth_col2:
+        synth_fraud_pct = st.number_input("Доля фрода (%)", min_value=0.1, max_value=10.0, value=1.0, step=0.1, key="synth_fraud_pct_input")
+
+    if st.button("✨ Сгенерировать синтетический пакет данных", key="simulate_batch", disabled=st.session_state.get("streaming", False)):
+        ref_df = None
+        if st.session_state.get("train_data") is not None:
+            ref_df = st.session_state["train_data"]
+        elif 'X_test' in locals() and 'y_test' in locals():
+            ref_df = X_test.copy()
+            ref_df["Class"] = y_test.values
+
+        if ref_df is None or len(ref_df) == 0:
+            st.warning("Перед синтетической генерацией загрузите исходные данные и примените предобработку.")
+        else:
+            synth_batch = generate_synthetic_batch(
+                ref_df,
+                n_samples=int(synth_n),
+                fraud_ratio=float(synth_fraud_pct) / 100.0,
+                random_state=int(np.random.randint(0, 100000))
+            )
+            st.session_state["batches"].append(synth_batch)
+            frauds_cnt = int(synth_batch["Class"].sum())
+            st.success(f"Сгенерирован синтетический пакет: {len(synth_batch)} строк, мошенничеств: {frauds_cnt} (дрейф признаков добавлен)")
+
+# Валидация загруженного CSV пакета
+if batch_upload is not None:
+    try:
+        batch_df = load_df(batch_upload)
+        if len(batch_df) == 0:
+            st.error("Ошибка валидации: загруженный CSV файл не содержит строк.")
+        elif "Class" not in batch_df.columns:
+            st.error("Ошибка валидации: в файле отсутствует колонка 'Class'. Для самообучения и корректной оценки метрик необходимы размеченные данные.")
+        else:
+            uniq_classes = set(batch_df["Class"].dropna().unique())
+            if not uniq_classes.issubset({0, 1, 0.0, 1.0}):
+                st.error(f"Ошибка валидации: колонка 'Class' должна содержать только значения 0 и 1. Обнаружены: {uniq_classes}")
+            else:
+                exp_cols = st.session_state.get("feature_names", [])
+                if exp_cols:
+                    missing_features = [c for c in exp_cols if c not in batch_df.columns]
+                    if missing_features:
+                        st.warning(f"Предупреждение: отсутствуют некоторые признаки: {missing_features[:4]} (будут заполнены нулями).")
+                frauds_in_file = int((batch_df["Class"] == 1).sum())
+                st.session_state["batches"].append(batch_df.reset_index(drop=True))
+                st.success(f"Пакет успешно проверен и добавлен в очередь: {len(batch_df)} строк (мошенничеств: {frauds_in_file})")
+    except Exception as e:
+        st.error(f"Ошибка загрузки файла: {e}")
 
 st.markdown("**DB: подключение для потока**")
-db_col1, db_col2 = st.columns([3,1])
+db_col1, db_col2 = st.columns([3, 1])
 with db_col1:
     db_url_in = st.text_input("DATABASE_URL (оставьте пустым для sqlite data.db)", value=st.session_state.get("db_url", ""), key="db_url_input")
 with db_col2:
@@ -480,30 +598,6 @@ if db_url_in != st.session_state.get("db_url", ""):
     st.session_state["db_url"] = db_url_in.strip()
 
 blocked = False
-
-with c1:
-    batch_upload = st.file_uploader("Загрузить CSV пакет (с 'Class')", type=["csv"], key="batch_csv_upload")
-with c2:
-    if st.button("Смоделировать пакет (взять часть теста)", key="simulate_batch", disabled=st.session_state.get("streaming", False)):
-        n = int(len(X_test) * float(sim_frac))
-        if n < 1:
-            st.warning("Доля слишком мала.")
-        else:
-            sampled = X_test.sample(n=n, random_state=random_state).copy()
-            sampled["Class"] = y_test.loc[sampled.index].values
-            st.session_state["batches"].append(sampled.reset_index(drop=True))
-            st.success(f"Смоделирован пакет: {n} строк, мошенничеств: {int(sampled['Class'].sum())}")
-
-if batch_upload is not None:
-    try:
-        batch_df = load_df(batch_upload)
-        if "Class" not in batch_df.columns:
-            st.error("CSV пакет должен содержать колонку 'Class'.")
-        else:
-            st.session_state["batches"].append(batch_df)
-            st.success(f"Загружен пакет: {len(batch_df)} строк")
-    except Exception as e:
-        st.error(f"Ошибка загрузки: {e}")
 
 # Ручная загрузка пакета из базы данных (отключена во время потока)
 if st.button("Забрать один пакет из БД", key="manual_fetch_db", disabled=st.session_state.get("streaming", False)):
@@ -724,8 +818,8 @@ with col_s4:
             queue_len = len(st.session_state.get("batches", []))
             if not st.session_state.get("stream_monitoring"):
                 st.error("Выберите хотя бы одну модель для запуска потока данных.")
-            elif queue_len < 3:
-                st.warning(f"В очереди пакетов недостаточно данных (сейчас: {queue_len}). Добавьте не менее 3 пакетов в разделе «Добавить пакет для самообучения» выше (смоделируйте или загрузите из БД), после чего запустите поток.")
+            elif queue_len < 5:
+                st.warning(f"В очереди пакетов недостаточно данных (сейчас: {queue_len}). Добавьте не менее 5 пакетов в разделе «Добавить пакет для самообучения» выше (смоделируйте или загрузите из БД), после чего запустите поток.")
             else:
                 st.session_state["stream_static_baselines"] = {}
                 st.session_state["stream_dynamic_models"] = {}
@@ -1017,9 +1111,15 @@ if st.session_state.get("streaming", False):
         st.rerun()
     else:
         try:
-            # Извлечение очередного пакета транзакций строго из очереди пакетов
+            # Извлечение очередного пакета транзакций строго заданного размера
             if len(st.session_state.get("batches", [])) > 0:
-                stream_batch = st.session_state["batches"].pop(0)
+                first_b = st.session_state["batches"][0]
+                req_size = int(stream_batch_size)
+                if len(first_b) <= req_size:
+                    stream_batch = st.session_state["batches"].pop(0)
+                else:
+                    stream_batch = first_b.iloc[:req_size].copy().reset_index(drop=True)
+                    st.session_state["batches"][0] = first_b.iloc[req_size:].copy().reset_index(drop=True)
                 render_queue()
             else:
                 # Все пакеты из очереди обработаны: автоматически завершаем имитацию потока
@@ -1031,7 +1131,7 @@ if st.session_state.get("streaming", False):
                     stat_clf = st.session_state["stream_static_baselines"].get(m_name)
                     dyn_clf = st.session_state["stream_dynamic_models"].get(m_name)
                     if stat_clf and dyn_clf:
-                        exp_features = st.session_state.get("results", {}).get(m_name, {}).get("feature_names", [])
+                        exp_features = st.session_state.get("feature_names", []) or st.session_state.get("results", {}).get(m_name, {}).get("feature_names", [])
                         test_aligned = X_test.copy()
                         if exp_features:
                             test_aligned = test_aligned.reindex(columns=exp_features, fill_value=0)
@@ -1073,28 +1173,52 @@ if st.session_state.get("streaming", False):
                 st.rerun()
 
             # Очистка входящего пакета от технических метаданных
-            X_b = stream_batch.drop(columns=["Class"], errors="ignore")
-            if "created_at" in X_b.columns:
-                X_b = X_b.drop(columns=["created_at"])
             y_b = stream_batch["Class"]
+            X_b = stream_batch.drop(columns=["Class", "id", "created_at", "Unnamed: 0"], errors="ignore")
 
-            # Выравнивание признаков
-            if st.session_state.get("results"):
-                first_m = list(st.session_state["results"].keys())[0]
-                expected_features = st.session_state["results"][first_m].get("feature_names", [])
-                if expected_features:
-                    X_b = X_b.reindex(columns=expected_features, fill_value=0)
+            # Надежное определение списка признаков модели
+            expected_features = st.session_state.get("feature_names", [])
+            if not expected_features and st.session_state.get("train_data") is not None:
+                expected_features = list(st.session_state["train_data"].drop(columns=["Class"], errors="ignore").columns)
+            if not expected_features and st.session_state.get("baseline_models"):
+                for b_clf in st.session_state["baseline_models"].values():
+                    if hasattr(b_clf, "feature_names_in_"):
+                        expected_features = list(b_clf.feature_names_in_)
+                        break
+
+            if expected_features:
+                X_b = X_b.reindex(columns=expected_features, fill_value=0)
+            else:
+                # Защитное удаление Time, если модель обучалась без него
+                if "Time" in X_b.columns:
+                    X_b = X_b.drop(columns=["Time"], errors="ignore")
 
             # Формирование оценочного окна: объединение текущего пакета с контрольным срезом теста
-            # для надежного расчета PR-AUC (гарантирует наличие обоих классов)
             ctrl_slice = min(400, len(X_test))
-            ctrl_X = X_test.sample(n=ctrl_slice, random_state=42)
+            ctrl_X = X_test.sample(n=ctrl_slice, random_state=42).copy()
             if expected_features:
                 ctrl_X = ctrl_X.reindex(columns=expected_features, fill_value=0)
+            elif "Time" in ctrl_X.columns:
+                ctrl_X = ctrl_X.drop(columns=["Time"], errors="ignore")
             ctrl_y = y_test.loc[ctrl_X.index]
 
             X_eval = pd.concat([X_b, ctrl_X], ignore_index=True)
             y_eval = pd.concat([y_b, ctrl_y], ignore_index=True)
+
+            # Накопление «Золотого фонда мошенничества» (Experience Replay Coreset)
+            new_frauds = stream_batch[stream_batch["Class"] == 1].copy()
+            if len(new_frauds) > 0:
+                if expected_features:
+                    new_frauds_aligned = new_frauds.reindex(columns=expected_features + ["Class"], fill_value=0)
+                else:
+                    new_frauds_aligned = new_frauds.drop(columns=["id", "created_at", "Unnamed: 0"], errors="ignore")
+                if st.session_state.get("fraud_memory_coreset") is None:
+                    st.session_state["fraud_memory_coreset"] = new_frauds_aligned.reset_index(drop=True)
+                else:
+                    st.session_state["fraud_memory_coreset"] = pd.concat(
+                        [st.session_state["fraud_memory_coreset"], new_frauds_aligned],
+                        ignore_index=True
+                    ).drop_duplicates().reset_index(drop=True)
 
             # Накопление обучающего буфера динамической модели
             clean_batch = X_b.copy()
@@ -1115,6 +1239,17 @@ if st.session_state.get("streaming", False):
                 legit_keep = max(100, 4000 - len(frauds_in_buf))
                 sampled_legit = legit_in_buf.iloc[-legit_keep:]
                 st.session_state["stream_train_buffer"] = pd.concat([sampled_legit, frauds_in_buf], ignore_index=True)
+
+            # Подмешивание «Золотого фонда мошенничества» перед переобучением динамической модели
+            train_win = st.session_state["stream_train_buffer"]
+            if st.session_state.get("fraud_memory_coreset") is not None and len(st.session_state["fraud_memory_coreset"]) > 0:
+                coreset = st.session_state["fraud_memory_coreset"]
+                if expected_features:
+                    coreset = coreset.reindex(columns=expected_features + ["Class"], fill_value=0)
+                train_win = pd.concat([train_win, coreset], ignore_index=True).drop_duplicates().reset_index(drop=True)
+
+            X_tr_win = train_win.drop(columns=["Class"])
+            y_tr_win = train_win["Class"]
 
             # Обработка каждой модели
             for m_name in st.session_state.get("stream_monitoring", []):
@@ -1137,10 +1272,7 @@ if st.session_state.get("streaming", False):
                 d_pred = (d_scores >= 0.5).astype(int)
                 d_metrics = compute_metrics(y_eval.values, d_pred, d_scores)
 
-                # 3. Дообучение модели-кандидата на скользящем окне потока
-                train_win = st.session_state["stream_train_buffer"]
-                X_tr_win = train_win.drop(columns=["Class"])
-                y_tr_win = train_win["Class"]
+                # 3. Дообучение модели-кандидата на окне потока и Золотом фонде
 
                 t_fit_start = time.perf_counter()
                 candidate_model = instantiate_model(m_name)
@@ -1377,7 +1509,7 @@ else:
                 "y_score": prop["y_score_new"],
                 "y_pred": prop["y_pred_new"],
                 "cm": confusion_matrix(y_test.values, prop["y_pred_new"]),
-                "fit_time": 0, "trained_on": None, "feature_names": []
+                "fit_time": 0, "trained_on": None, "feature_names": list(st.session_state.get("feature_names", []))
             }
             # Удаляем принятое предложение из списка предложений, чтобы не засорять раздел
             st.session_state["proposals"] = [p for p in st.session_state.get("proposals", []) if p["id"] != pid]

@@ -58,7 +58,15 @@ def determine_threshold(y_true, y_score, mode=threshold_mode, custom_val=user_th
         return float(custom_val)
     return 0.50
 
-model_choices = ["Logistic Regression", "Random Forest", "SVM", "KNN", "Gradient Boosting"]
+model_choices = [
+    "Logistic Regression",
+    "Random Forest",
+    "SVM",
+    "KNN",
+    "Gradient Boosting",
+    "Naive Bayes",
+    "K-Means (Кластеризация)"
+]
 models_to_run = st.sidebar.multiselect("Выберите модели для обучения", model_choices, default=[], key="models_to_run_sidebar")
 
 st.sidebar.markdown("**Производительность**")
@@ -208,35 +216,76 @@ st.subheader("Предобработка (удаление / масштабир�
 all_columns = list(df.columns)
 numeric_columns = df.select_dtypes(include=[np.number]).columns.tolist()
 
+# Статус предобработки и блокировки:
+# 1. Если модели уже обучены (хотя бы один раз), блокируются ВСЕ три кнопки и виджеты
+models_already_trained = len(st.session_state.get("baseline_models", {})) > 0 or len(st.session_state.get("results", {})) > 0
+preproc_status = st.session_state.get("preproc_status", None)
+
+if models_already_trained:
+    btn_apply_disabled = True
+    btn_skip_disabled = True
+    btn_reset_disabled = True
+    widgets_disabled = True
+elif preproc_status in ("applied", "skipped"):
+    btn_apply_disabled = True
+    btn_skip_disabled = True
+    btn_reset_disabled = False
+    widgets_disabled = True
+else:
+    btn_apply_disabled = False
+    btn_skip_disabled = False
+    btn_reset_disabled = True
+    widgets_disabled = False
+
 prev_drop = st.session_state.get("pre_drop_cols", [])
 prev_scale = st.session_state.get("pre_scale_cols", [])
 
-col1, col2 = st.columns([1,1])
+col1, col2 = st.columns([1, 1])
 with col1:
-    drop_cols_sel = st.multiselect("Выберите столбцы для УДАЛЕНИЯ", options=all_columns, default=prev_drop, help="Нельзя удалить 'Class' - он будет проигнорирован", key="drop_cols_widget")
+    drop_cols_sel = st.multiselect("Выберите столбцы для УДАЛЕНИЯ", options=all_columns, default=prev_drop, help="Нельзя удалить 'Class' - он будет проигнорирован", key="drop_cols_widget", disabled=widgets_disabled)
 with col2:
-    scale_cols_sel = st.multiselect("Выберите числовые столбцы для МАСШТАБИРОВАНИЯ", options=numeric_columns, default=prev_scale, key="scale_cols_widget")
+    scale_cols_sel = st.multiselect("Выберите числовые столбцы для МАСШТАБИРОВАНИЯ", options=numeric_columns, default=prev_scale, key="scale_cols_widget", disabled=widgets_disabled)
 
-apply_col, reset_col = st.columns([1,1])
-apply_disabled = False
+c_btn1, c_btn2, c_btn3 = st.columns(3)
 
-with apply_col:
-    if st.button("Применить предобработку", disabled=apply_disabled, key="apply_preproc"):
+with c_btn1:
+    if st.button("Применить предобработку", disabled=btn_apply_disabled, key="apply_preproc", use_container_width=True):
         if "Class" in drop_cols_sel:
-            st.error("Нельзя удалять 'Class' - отмена операции.")
+            st.error("Нельзя удалять целевую колонку 'Class' - отмена операции.")
         else:
             st.session_state["pre_drop_cols"] = drop_cols_sel
             st.session_state["pre_scale_cols"] = scale_cols_sel
+            st.session_state["preproc_status"] = "applied"
             st.session_state["preproc_applied"] = True
-            st.success("Выбранная предобработка сохранена и применена.")
+            st.rerun()
 
-with reset_col:
-    if st.button("Сбросить предобработку", disabled=apply_disabled, key="reset_preproc"):
+with c_btn2:
+    if st.button("Не применять предобработку", disabled=btn_skip_disabled, key="skip_preproc", use_container_width=True):
+        st.session_state["pre_drop_cols"] = []
+        st.session_state["pre_scale_cols"] = []
+        st.session_state["preproc_status"] = "skipped"
+        st.session_state["preproc_applied"] = True
+        st.rerun()
+
+with c_btn3:
+    if st.button("Отменить предобработку", disabled=btn_reset_disabled, key="reset_preproc", use_container_width=True):
         st.session_state.pop("pre_drop_cols", None)
         st.session_state.pop("pre_scale_cols", None)
         st.session_state.pop("preproc_signature", None)
+        st.session_state.pop("train_data", None)
+        st.session_state.pop("fraud_memory_coreset", None)
+        st.session_state["preproc_status"] = None
         st.session_state["preproc_applied"] = False
-        st.success("Предобработка сброшена.")
+        st.rerun()
+
+if models_already_trained:
+    st.info("🔒 Модели уже обучены. Изменение и отмена предобработки заблокированы во избежание рассинхронизации данных с обученными моделями.")
+elif preproc_status == "applied":
+    st.success("✅ Предобработка применена (выбранные столбцы удалены / отмасштабированы). Кнопки выбора заблокированы. Для изменения параметров нажмите «Отменить предобработку».")
+elif preproc_status == "skipped":
+    st.success("✅ Выбран режим без предобработки (исходный датасет без изменений). Кнопки выбора заблокированы. Для изменения параметров нажмите «Отменить предобработку».")
+else:
+    st.info("ℹ️ Выберите столбцы и нажмите «Применить предобработку» либо нажмите «Не применять предобработку», если хотите использовать исходные данные.")
 
 # Применяем предобработку только если пользователь нажал кнопку «Применить предобработку»
 if st.session_state.get("preproc_applied", False):
@@ -286,18 +335,22 @@ removed_cols_msg = (
     if removed_columns else "Удалено столбцов: 0"
 )
 
-# Показываем сводку ПОСЛЕ применения предобработки - только если пользователь нажал "Применить предобработку"
+# Показываем сводку ПОСЛЕ применения предобработки - если пользователь сделал выбор
 if st.session_state.get("preproc_applied", False):
-    st.write(f"После предобработки - Train: {X_train_full.shape}, Test: {X_test.shape}")
-    if removed_columns:
-        st.write(removed_cols_msg)
-else:
-    # Предобработка ещё не применена - показываем подсказку (и не создаём train_data)
-    st.info("Предобработка ещё не применена. Выберите столбцы и нажмите «Применить предобработку» для обучения моделей")
+    if st.session_state.get("preproc_status") == "skipped":
+        st.write(f"Режим без предобработки - Train: {X_train_full.shape}, Test: {X_test.shape} (исходные признаки без масштабирования)")
+    else:
+        st.write(f"После предобработки - Train: {X_train_full.shape}, Test: {X_test.shape}")
+        if removed_columns:
+            st.write(removed_cols_msg)
 
-# Обновляем сохранённый train_data и подпись предобработки ТОЛЬКО после явного применения предобработки
+# Обновляем сохранённый train_data и подпись предобработки ТОЛЬКО после явного выбора предобработки
 prev_signature = st.session_state.get("preproc_signature", None)
-cur_signature = {"drop": sorted(effective_drop), "scale": sorted(effective_scale)}
+cur_signature = {
+    "status": st.session_state.get("preproc_status"),
+    "drop": sorted(effective_drop),
+    "scale": sorted(effective_scale)
+}
 if st.session_state.get("preproc_applied", False):
     if st.session_state.get("train_data") is None or prev_signature != cur_signature:
         tdf = X_train_full.copy()
@@ -308,7 +361,10 @@ if st.session_state.get("preproc_applied", False):
         frauds_init = tdf[tdf["Class"] == 1].copy().reset_index(drop=True)
         st.session_state["fraud_memory_coreset"] = frauds_init
         st.session_state["preproc_signature"] = cur_signature
-        st.info("train_data обновлена на основе текущей предобработки. Переобучите модели (кнопка в боковой панели).")
+        if st.session_state.get("preproc_status") == "skipped":
+            st.info("Выбран режим без предобработки. Исходный датасет готов к обучению моделей (кнопка в боковой панели параметров).")
+        else:
+            st.info("Предобработка сохранена. Датасет готов к обучению моделей (кнопка в боковой панели параметров).")
 
 # feature_cols - берём из train_data, если он уже создан; иначе пустой список
 if st.session_state.get("train_data") is not None:
@@ -353,7 +409,7 @@ if run_button:
                 else:
                     Xtr, ytr = Xtr_full, ytr_full
 
-                heavy = name in ("SVM", "KNN", "Gradient Boosting")
+                heavy = name in ("SVM", "KNN", "Gradient Boosting", "K-Means (Кластеризация)")
                 if heavy and use_subsample and 0 < subsample_frac < 1.0:
                     Xtr, _, ytr, _ = train_test_split(Xtr, ytr, train_size=float(subsample_frac), stratify=ytr, random_state=random_state)
 

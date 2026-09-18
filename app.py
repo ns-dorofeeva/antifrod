@@ -39,24 +39,19 @@ test_size = st.sidebar.slider("Доля тестовой выборки", 0.1, 0
 random_state = st.sidebar.number_input("Random state", value=42, step=1, key="random_state_sidebar")
 
 st.sidebar.markdown("**Порог отсечки классификации**")
-threshold_mode = st.sidebar.radio(
-    "Метод выбора порога",
-    ["Фиксированный (0.50)", "Адаптивный (максимум F1)", "Пользовательский слайдер"],
-    index=0,
-    key="threshold_mode_sidebar",
-    help="При редком классе фрода (0.17%) фиксированный порог 0.50 часто занижает Recall. Адаптивный режим подбирает порог для баланса точности и полноты."
+st.sidebar.caption("При редком классе мошенничества рекомендуется порог 0.30 для лучшего баланса точности и полноты (Recall).")
+user_threshold_val = st.sidebar.slider(
+    "Значение порога отсечки",
+    min_value=0.05,
+    max_value=0.50,
+    value=0.30,
+    step=0.05,
+    key="user_th_slider_sidebar",
+    help="Транзакции с вероятностью выше порога классифицируются как мошенничество (класс 1)."
 )
-user_threshold_val = 0.30
-if threshold_mode == "Пользовательский слайдер":
-    user_threshold_val = st.sidebar.slider("Значение порога", 0.05, 0.50, 0.30, 0.05, key="user_th_slider_sidebar")
 
-def determine_threshold(y_true, y_score, mode=threshold_mode, custom_val=user_threshold_val):
-    if mode == "Адаптивный (максимум F1)":
-        opt_th, _ = find_optimal_threshold(y_true, y_score)
-        return opt_th
-    elif mode == "Пользовательский слайдер":
-        return float(custom_val)
-    return 0.50
+def determine_threshold(y_true, y_score, custom_val=user_threshold_val):
+    return float(custom_val)
 
 model_choices = [
     "Logistic Regression",

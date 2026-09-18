@@ -811,7 +811,7 @@ if st.button("Запустить итерацию самообучения на 
                     "y_score_ref": ref_info.get("y_score") if ref_info else None,
                     "y_pred_ref": ref_info.get("y_pred") if ref_info else None,
                     "timestamp": datetime.now().strftime("%d.%m.%Y %H:%M:%S"),
-                    "accepted": None, "trigger": "manual"
+                    "accepted": None, "trigger": "Ручное самообучение"
                 }
                 st.session_state["proposals"].append(proposal)
                 st.success(f"Создано предложение для обновления статической базы {model_name}!")
@@ -864,11 +864,11 @@ with col_s4:
     st.write("")
     if not st.session_state.get("streaming", False):
         if st.button("▶ ЗАПУСТИТЬ ИМИТАЦИЮ ПОТОКА", type="primary", use_container_width=True, key="btn_start_f2"):
-            queue_len = len(st.session_state.get("batches", []))
+            total_queued_rows = sum(len(b) for b in st.session_state.get("batches", []))
             if not st.session_state.get("stream_monitoring"):
                 st.error("Выберите хотя бы одну модель для запуска потока данных.")
-            elif queue_len < 5:
-                st.warning(f"В очереди пакетов недостаточно данных (сейчас: {queue_len}). Добавьте не менее 5 пакетов в разделе «Добавить пакет для самообучения» выше (смоделируйте или загрузите из БД), после чего запустите поток.")
+            elif total_queued_rows < 15000:
+                st.warning(f"В очереди недостаточно данных для запуска потока (сейчас: {total_queued_rows} строк). Подготовьте не менее 15 000 строк транзакций в разделе «Добавить пакет для самообучения» выше (сгенерируйте или загрузите из БД/CSV), после чего запустите поток.")
             else:
                 st.session_state["stream_static_baselines"] = {}
                 st.session_state["stream_dynamic_models"] = {}
@@ -905,6 +905,8 @@ with col_s4:
                         "step": [0],
                         "static_pr_auc": [init_metrics["pr_auc"]],
                         "dynamic_pr_auc": [init_metrics["pr_auc"]],
+                        "static_roc_auc": [init_metrics["roc_auc"]],
+                        "dynamic_roc_auc": [init_metrics["roc_auc"]],
                         "static_f1": [init_metrics["f1"]],
                         "dynamic_f1": [init_metrics["f1"]],
                         "static_recall": [init_metrics["recall"]],
@@ -1046,14 +1048,38 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                     line=dict(color="forestgreen", width=3)
                 ))
                 fig_pr.update_layout(
-                    title=f"Сравнение PR-AUC на потоке данных ({m_name})",
+                    title=f"График 1: Precision-Recall (PR-AUC) - {m_name}",
                     xaxis_title="Итерация потока",
-                    yaxis_title="PR-AUC",
+                    yaxis_title="PR-AUC (Площадь под PR-кривой)",
                     height=380, hovermode="x unified"
                 )
                 st.plotly_chart(fig_pr, use_container_width=True)
 
             with col_g2:
+                fig_roc = go.Figure()
+                roc_s = h_data.get("static_roc_auc", h_data["static_pr_auc"])
+                roc_d = h_data.get("dynamic_roc_auc", h_data["dynamic_pr_auc"])
+                fig_roc.add_trace(go.Scatter(
+                    x=h_data["step"], y=roc_s,
+                    mode="lines+markers", name="Статическая модель (заморожена)",
+                    line=dict(color="crimson", dash="dash", width=2)
+                ))
+                fig_roc.add_trace(go.Scatter(
+                    x=h_data["step"], y=roc_d,
+                    mode="lines+markers", name="Динамическая модель (адаптивная)",
+                    line=dict(color="royalblue", width=3)
+                ))
+                fig_roc.update_layout(
+                    title=f"График 2: ROC-AUC - {m_name}",
+                    xaxis_title="Итерация потока",
+                    yaxis_title="ROC-AUC (Площадь под ROC-кривой)",
+                    height=380, hovermode="x unified"
+                )
+                st.plotly_chart(fig_roc, use_container_width=True)
+
+            col_g3, col_g4 = st.columns(2)
+
+            with col_g3:
                 fig_f1 = go.Figure()
                 fig_f1.add_trace(go.Scatter(
                     x=h_data["step"], y=h_data["static_f1"],
@@ -1063,48 +1089,46 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                 fig_f1.add_trace(go.Scatter(
                     x=h_data["step"], y=h_data["dynamic_f1"],
                     mode="lines+markers", name="F1 (Динамическая модель)",
-                    line=dict(color="dodgerblue", width=3)
+                    line=dict(color="darkorange", width=3)
                 ))
                 fig_f1.update_layout(
-                    title=f"Сравнение F1-Score на потоке данных ({m_name})",
+                    title=f"График 3: F1-Score - {m_name}",
                     xaxis_title="Итерация потока",
                     yaxis_title="F1-Score",
                     height=380, hovermode="x unified"
                 )
                 st.plotly_chart(fig_f1, use_container_width=True)
 
-            # Единый наглядный график суммарного времени обработки: Статика vs Динамика
-            fig_total_time = go.Figure()
+            with col_g4:
+                # Единый наглядный график суммарного времени обработки: Статика vs Динамика
+                fig_total_time = go.Figure()
+                stat_total_s = [lat / 1000.0 for lat in h_data["static_latency_ms"]]
+                dyn_total_s = [
+                    (lat / 1000.0) + retrain 
+                    for lat, retrain in zip(h_data["dynamic_latency_ms"], h_data["retrain_time_s"])
+                ]
 
-            # Статическая модель: суммарное время равно задержке отклика (в секундах)
-            stat_total_s = [lat / 1000.0 for lat in h_data["static_latency_ms"]]
-            # Динамическая модель: сумма задержки отклика и времени дообучения (в секундах)
-            dyn_total_s = [
-                (lat / 1000.0) + retrain 
-                for lat, retrain in zip(h_data["dynamic_latency_ms"], h_data["retrain_time_s"])
-            ]
+                fig_total_time.add_trace(go.Scatter(
+                    x=h_data["step"], y=stat_total_s,
+                    mode="lines+markers", name="Статика: только инференс (с)",
+                    line=dict(color="crimson", dash="dash", width=2),
+                    hovertemplate="Итерация %{x}: Статика = %{y:.4f} с (только отклик)<extra></extra>"
+                ))
+                fig_total_time.add_trace(go.Scatter(
+                    x=h_data["step"], y=dyn_total_s,
+                    mode="lines+markers", name="Динамика: инференс + дообучение (с)",
+                    line=dict(color="darkcyan", width=3),
+                    hovertemplate="Итерация %{x}: Динамика = %{y:.4f} с (дообучение + отклик)<extra></extra>"
+                ))
 
-            fig_total_time.add_trace(go.Scatter(
-                x=h_data["step"], y=stat_total_s,
-                mode="lines+markers", name="Статическая модель: только задержка отклика (с)",
-                line=dict(color="crimson", dash="dash", width=2),
-                hovertemplate="Итерация %{x}: Статика = %{y:.4f} с (только отклик)<extra></extra>"
-            ))
-            fig_total_time.add_trace(go.Scatter(
-                x=h_data["step"], y=dyn_total_s,
-                mode="lines+markers", name="Динамическая модель: задержка отклика + дообучение (с)",
-                line=dict(color="dodgerblue", width=3),
-                hovertemplate="Итерация %{x}: Динамика = %{y:.4f} с (дообучение + отклик)<extra></extra>"
-            ))
-
-            fig_total_time.update_layout(
-                title=f"Сравнение суммарного времени обработки: Статика vs Динамика ({m_name})",
-                xaxis_title="Итерация потока",
-                yaxis_title="Суммарное время (секунды)",
-                height=370, hovermode="x unified",
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
-            )
-            st.plotly_chart(fig_total_time, use_container_width=True)
+                fig_total_time.update_layout(
+                    title=f"График 4: Суммарное время обработки - {m_name}",
+                    xaxis_title="Итерация потока",
+                    yaxis_title="Суммарное время (секунды)",
+                    height=380, hovermode="x unified",
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+                )
+                st.plotly_chart(fig_total_time, use_container_width=True)
 
             # Итоговая сводная таблица
             if m_name in st.session_state.get("stream_stats", {}):
@@ -1240,12 +1264,22 @@ if st.session_state.get("streaming", False):
             if expected_features:
                 X_b = X_b.reindex(columns=expected_features, fill_value=0)
 
-            # Формирование оценочного окна: объединение текущего пакета с контрольным срезом теста
+            # Формирование оценочного окна: объединение текущего пакета со стратифицированным контрольным срезом теста
             ctrl_slice = min(400, len(X_test))
-            ctrl_X = X_test.sample(n=ctrl_slice, random_state=42).copy()
+            frauds_idx = y_test[y_test == 1].index
+            legit_idx = y_test[y_test == 0].index
+            n_fraud_ctrl = min(15, len(frauds_idx))
+            n_legit_ctrl = min(ctrl_slice - n_fraud_ctrl, len(legit_idx))
+            if n_fraud_ctrl > 0:
+                s_fraud = frauds_idx.to_series().sample(n=n_fraud_ctrl, random_state=42)
+                s_legit = legit_idx.to_series().sample(n=n_legit_ctrl, random_state=42)
+                sample_idx = pd.concat([s_fraud, s_legit]).index
+            else:
+                sample_idx = X_test.sample(n=ctrl_slice, random_state=42).index
+            ctrl_X = X_test.loc[sample_idx].copy()
             if expected_features:
                 ctrl_X = ctrl_X.reindex(columns=expected_features, fill_value=0)
-            ctrl_y = y_test.loc[ctrl_X.index]
+            ctrl_y = y_test.loc[sample_idx]
 
             X_eval = pd.concat([X_b, ctrl_X], ignore_index=True)
             y_eval = pd.concat([y_b, ctrl_y], ignore_index=True)
@@ -1348,6 +1382,8 @@ if st.session_state.get("streaming", False):
                     ch["step"].append(len(ch["step"]))
                     ch["static_pr_auc"].append(s_metrics["pr_auc"])
                     ch["dynamic_pr_auc"].append(d_metrics["pr_auc"])
+                    ch["static_roc_auc"].append(s_metrics["roc_auc"])
+                    ch["dynamic_roc_auc"].append(d_metrics["roc_auc"])
                     ch["static_f1"].append(s_metrics["f1"])
                     ch["dynamic_f1"].append(d_metrics["f1"])
                     ch["static_recall"].append(s_metrics["recall"])
@@ -1445,7 +1481,9 @@ else:
     for prop in reversed(st.session_state["proposals"]):
         pid = prop["id"]
         name = prop["model_name"]
-        st.subheader(f"Предложение: {name} - {prop['timestamp']} (trigger={prop.get('trigger','unknown')})")
+        raw_trig = str(prop.get("trigger", "автопоток"))
+        trig_display = "Ручное самообучение" if "manual" in raw_trig.lower() else raw_trig
+        st.subheader(f"Предложение: {name} - {prop['timestamp']} (источник: {trig_display})")
         new = prop["metrics_new"]
         ref = prop["metrics_ref"]
 

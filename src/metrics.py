@@ -19,11 +19,17 @@ def compute_metrics(y_true, y_pred, y_score):
     rec = recall_score(y_true, y_pred, zero_division=0)
     f1 = f1_score(y_true, y_pred, zero_division=0)
     try:
-        roc_auc = roc_auc_score(y_true, y_score)
+        if len(np.unique(y_true)) > 1:
+            roc_auc = roc_auc_score(y_true, y_score)
+        else:
+            roc_auc = float("nan")
     except Exception:
         roc_auc = float("nan")
     try:
-        pr_auc = average_precision_score(y_true, y_score)
+        if int(np.sum(np.asarray(y_true) == 1)) > 0:
+            pr_auc = average_precision_score(y_true, y_score)
+        else:
+            pr_auc = float("nan")
     except Exception:
         pr_auc = float("nan")
     return {

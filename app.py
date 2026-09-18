@@ -39,15 +39,14 @@ test_size = st.sidebar.slider("Доля тестовой выборки", 0.1, 0
 random_state = st.sidebar.number_input("Random state", value=42, step=1, key="random_state_sidebar")
 
 st.sidebar.markdown("**Порог отсечки классификации**")
-st.sidebar.caption("При редком классе мошенничества рекомендуется порог 0.30 для лучшего баланса точности и полноты (Recall).")
 user_threshold_val = st.sidebar.slider(
-    "Значение порога отсечки",
+    "Порог отсечки",
     min_value=0.05,
     max_value=0.50,
     value=0.30,
     step=0.05,
     key="user_th_slider_sidebar",
-    help="Транзакции с вероятностью выше порога классифицируются как мошенничество (класс 1)."
+    help="Транзакции с вероятностью выше порога классифицируются как мошенничество (класс 1). При редком классе мошенничества рекомендуется порог 0.30 для лучшего баланса точности и полноты (Recall)."
 )
 
 def determine_threshold(y_true, y_score, custom_val=user_threshold_val):

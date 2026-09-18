@@ -47,9 +47,9 @@ threshold_mode = st.sidebar.radio(
     key="threshold_mode_sidebar",
     help="При редком классе фрода (0.17%) фиксированный порог 0.50 часто занижает Recall. Адаптивный режим подбирает порог для баланса точности и полноты."
 )
-user_threshold_val = 0.50
+user_threshold_val = 0.30
 if threshold_mode == "Пользовательский слайдер":
-    user_threshold_val = st.sidebar.slider("Значение порога", 0.05, 0.95, 0.30, 0.05, key="user_th_slider_sidebar")
+    user_threshold_val = st.sidebar.slider("Значение порога", 0.05, 0.50, 0.30, 0.05, key="user_th_slider_sidebar")
 
 def determine_threshold(y_true, y_score, mode=threshold_mode, custom_val=user_threshold_val):
     if mode == "Адаптивный (максимум F1)":
@@ -1176,7 +1176,7 @@ if st.session_state.get("streaming", False):
             y_b = stream_batch["Class"]
             X_b = stream_batch.drop(columns=["Class", "id", "created_at", "Unnamed: 0"], errors="ignore")
 
-            # Надежное определение списка признаков модели
+            # Надежное определение списка признаков модели для любого датасета
             expected_features = st.session_state.get("feature_names", [])
             if not expected_features and st.session_state.get("train_data") is not None:
                 expected_features = list(st.session_state["train_data"].drop(columns=["Class"], errors="ignore").columns)
@@ -1185,21 +1185,17 @@ if st.session_state.get("streaming", False):
                     if hasattr(b_clf, "feature_names_in_"):
                         expected_features = list(b_clf.feature_names_in_)
                         break
+            if not expected_features and 'X_test' in locals() and hasattr(X_test, "columns"):
+                expected_features = [c for c in X_test.columns if c != "Class"]
 
             if expected_features:
                 X_b = X_b.reindex(columns=expected_features, fill_value=0)
-            else:
-                # Защитное удаление Time, если модель обучалась без него
-                if "Time" in X_b.columns:
-                    X_b = X_b.drop(columns=["Time"], errors="ignore")
 
             # Формирование оценочного окна: объединение текущего пакета с контрольным срезом теста
             ctrl_slice = min(400, len(X_test))
             ctrl_X = X_test.sample(n=ctrl_slice, random_state=42).copy()
             if expected_features:
                 ctrl_X = ctrl_X.reindex(columns=expected_features, fill_value=0)
-            elif "Time" in ctrl_X.columns:
-                ctrl_X = ctrl_X.drop(columns=["Time"], errors="ignore")
             ctrl_y = y_test.loc[ctrl_X.index]
 
             X_eval = pd.concat([X_b, ctrl_X], ignore_index=True)

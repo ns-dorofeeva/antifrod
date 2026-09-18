@@ -24,7 +24,6 @@ import copy  # Нужен для глубокого копирования ба�
 # Импорт модулей чистой архитектуры проекта
 from src.metrics import compute_metrics, get_model_scores, plotly_roc, plotly_pr, plotly_cm, find_optimal_threshold
 from src.models import instantiate_model, is_model_fitted
-#from src.db import get_engine
 
 load_dotenv()
 

@@ -331,10 +331,13 @@ removed_cols_msg = (
 
 # Показываем сводку ПОСЛЕ применения предобработки - если пользователь сделал выбор
 if st.session_state.get("preproc_applied", False):
+    tr_rows, tr_cols = X_train_full.shape
+    te_rows, te_cols = X_test.shape
+    shape_desc = f"Обучающая выборка: {tr_rows:,} строк, {tr_cols} признаков; Тестовая выборка: {te_rows:,} строк, {te_cols} признаков".replace(",", " ")
     if st.session_state.get("preproc_status") == "skipped":
-        st.write(f"Режим без предобработки - Train: {X_train_full.shape}, Test: {X_test.shape} (исходные признаки без масштабирования)")
+        st.write(f"Режим без предобработки - {shape_desc} (исходные признаки без масштабирования)")
     else:
-        st.write(f"После предобработки - Train: {X_train_full.shape}, Test: {X_test.shape}")
+        st.write(f"После предобработки - {shape_desc}")
         if removed_columns:
             st.write(removed_cols_msg)
 
@@ -613,27 +616,30 @@ with c2:
 
 # Валидация загруженного CSV пакета
 if batch_upload is not None:
-    try:
-        batch_df = load_df(batch_upload)
-        if len(batch_df) == 0:
-            st.error("Ошибка валидации: загруженный CSV файл не содержит строк.")
-        elif "Class" not in batch_df.columns:
-            st.error("Ошибка валидации: в файле отсутствует колонка 'Class'. Для самообучения и корректной оценки метрик необходимы размеченные данные.")
-        else:
-            uniq_classes = set(batch_df["Class"].dropna().unique())
-            if not uniq_classes.issubset({0, 1, 0.0, 1.0}):
-                st.error(f"Ошибка валидации: колонка 'Class' должна содержать только значения 0 и 1. Обнаружены: {uniq_classes}")
+    file_sig = f"{batch_upload.name}_{batch_upload.size}"
+    if st.session_state.get("last_uploaded_batch_sig") != file_sig:
+        try:
+            batch_df = load_df(batch_upload)
+            if len(batch_df) == 0:
+                st.error("Ошибка валидации: загруженный CSV файл не содержит строк.")
+            elif "Class" not in batch_df.columns:
+                st.error("Ошибка валидации: в файле отсутствует колонка 'Class'. Для самообучения и корректной оценки метрик необходимы размеченные данные.")
             else:
-                exp_cols = st.session_state.get("feature_names", [])
-                if exp_cols:
-                    missing_features = [c for c in exp_cols if c not in batch_df.columns]
-                    if missing_features:
-                        st.warning(f"Предупреждение: отсутствуют некоторые признаки: {missing_features[:4]} (будут заполнены нулями).")
-                frauds_in_file = int((batch_df["Class"] == 1).sum())
-                st.session_state["batches"].append(batch_df.reset_index(drop=True))
-                st.success(f"Пакет успешно проверен и добавлен в очередь: {len(batch_df)} строк (мошенничеств: {frauds_in_file})")
-    except Exception as e:
-        st.error(f"Ошибка загрузки файла: {e}")
+                uniq_classes = set(batch_df["Class"].dropna().unique())
+                if not uniq_classes.issubset({0, 1, 0.0, 1.0}):
+                    st.error(f"Ошибка валидации: колонка 'Class' должна содержать только значения 0 и 1. Обнаружены: {uniq_classes}")
+                else:
+                    exp_cols = st.session_state.get("feature_names", [])
+                    if exp_cols:
+                        missing_features = [c for c in exp_cols if c not in batch_df.columns]
+                        if missing_features:
+                            st.warning(f"Предупреждение: отсутствуют некоторые признаки: {missing_features[:4]} (будут заполнены нулями).")
+                    frauds_in_file = int((batch_df["Class"] == 1).sum())
+                    st.session_state["batches"].append(batch_df.reset_index(drop=True))
+                    st.session_state["last_uploaded_batch_sig"] = file_sig
+                    st.success(f"Пакет успешно проверен и добавлен в очередь: {len(batch_df)} строк (мошенничеств: {frauds_in_file})")
+        except Exception as e:
+            st.error(f"Ошибка загрузки файла: {e}")
 
 st.markdown("**DB: подключение для потока**")
 db_col1, db_col2 = st.columns([3, 1])
@@ -679,24 +685,45 @@ if st.button("Забрать один пакет из БД", key="manual_fetch_d
 # ====== Очередь пакетов данных ======
 st.markdown("")  # визуальный разделитель
 
-# Контейнер для отображения текущей очереди пакетов
-queue_ph = st.empty()
-
-def render_queue():
-    qs = st.session_state.get("batches", [])
-    # Формирование текста очереди и обновление контейнера
-    text = f"**В очереди пакетов (ручная очередь): {len(qs)}**\n\n"
+qs = st.session_state.get("batches", [])
+if len(qs) == 0:
+    st.info("В очереди самообучения сейчас нет пакетов данных. Добавьте пакеты через загрузку CSV, генерацию или базу данных выше.")
+else:
+    total_q_rows = sum(len(b) for b in qs)
+    total_q_frauds = sum(int(b["Class"].sum()) for b in qs if "Class" in b.columns)
+    q_header = f"**В очереди пакетов для самообучения: {len(qs)} (всего строк: {total_q_rows:,}, мошенничеств: {total_q_frauds:,})**\n\n".replace(",", " ")
     for i, b in enumerate(qs, start=1):
         try:
             frauds = int(b['Class'].sum())
         except Exception:
             frauds = "?"
-        text += f"- Пакет #{i}: {len(b)} строк, мошенничеств: {frauds}\n"
-    # Обновление содержимого контейнера
-    queue_ph.markdown(text)
+        q_header += f"- Пакет #{i}: {len(b)} строк, мошенничеств: {frauds}\n"
+    st.markdown(q_header)
 
-# Первичная отрисовка очереди
-render_queue()
+    del_col1, del_col2 = st.columns([2, 1])
+    with del_col1:
+        batch_to_remove = st.selectbox(
+            "Удалить пакет из очереди:",
+            options=list(range(1, len(qs) + 1)),
+            format_func=lambda idx: f"Пакет #{idx} ({len(qs[idx-1])} строк, мошенничеств: {int(qs[idx-1]['Class'].sum()) if 'Class' in qs[idx-1].columns else '?'})",
+            key="select_batch_del"
+        )
+        if st.button("🗑️ Удалить выбранный пакет", key="btn_del_single_batch", disabled=st.session_state.get("streaming", False)):
+            del st.session_state["batches"][batch_to_remove - 1]
+            st.session_state["last_uploaded_batch_sig"] = None
+            st.success(f"Пакет #{batch_to_remove} удален из очереди.")
+            st.rerun()
+
+    with del_col2:
+        st.write("")
+        st.write("")
+        if st.button("🗑️ Очистить всю очередь", key="btn_clear_all_batches", disabled=st.session_state.get("streaming", False)):
+            st.session_state["batches"] = []
+            st.session_state["last_uploaded_batch_sig"] = None
+            st.session_state["last_stream_id"] = 0
+            st.session_state["last_stream_offset"] = 0
+            st.success("Все пакеты удалены из очереди.")
+            st.rerun()
 
 
 # ====================================================================================

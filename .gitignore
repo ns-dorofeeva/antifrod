@@ -34,3 +34,9 @@ dist/
 *.sqlite
 *.sqlite3
 
+# Large dataset files
+Датасеты/
+*.csv
+*.zip
+*.xlsx
+

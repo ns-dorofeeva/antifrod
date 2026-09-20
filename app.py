@@ -778,7 +778,6 @@ if st.button("Запустить итерацию самообучения на 
         st.warning("Очередь пакетов пуста. Загрузите или смоделируйте новый пакет.")
     else:
         batch = st.session_state["batches"].pop(0)
-        render_queue()   
 
         st.info(f"Выполняется ручное дообучение статической модели на пакете из {len(batch)} строк.")
         train_df = st.session_state["train_data"]
@@ -1220,7 +1219,6 @@ if st.session_state.get("streaming", False):
                 else:
                     stream_batch = first_b.iloc[:req_size].copy().reset_index(drop=True)
                     st.session_state["batches"][0] = first_b.iloc[req_size:].copy().reset_index(drop=True)
-                render_queue()
             else:
                 # Все пакеты из очереди обработаны: автоматически завершаем имитацию потока
                 st.session_state["streaming"] = False

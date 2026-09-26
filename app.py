@@ -48,6 +48,7 @@ user_threshold_val = st.sidebar.slider(
     key="user_th_slider_sidebar",
     help="Транзакции с вероятностью выше порога классифицируются как мошенничество (класс 1). При редком классе мошенничества рекомендуется порог 0.30 для лучшего баланса точности и полноты (Recall)."
 )
+st.session_state["classification_threshold"] = float(user_threshold_val)
 
 def determine_threshold(y_true, y_score, custom_val=user_threshold_val):
     return float(custom_val)
@@ -817,7 +818,7 @@ if st.button("Запустить итерацию самообучения на 
                 y_score_new = clf_new.predict_proba(test_X_aligned)[:, 1] if hasattr(clf_new, "predict_proba") else clf_new.decision_function(test_X_aligned)
             except:
                 y_score_new = clf_new.predict(test_X_aligned)
-            y_pred_new = (y_score_new >= 0.5).astype(int) if isinstance(y_score_new, np.ndarray) else clf_new.predict(test_X_aligned)
+            y_pred_new = (y_score_new >= user_threshold_val).astype(int) if isinstance(y_score_new, np.ndarray) else clf_new.predict(test_X_aligned)
             metrics_new = compute_metrics(y_test.values, y_pred_new, y_score_new)
 
             ref_info = st.session_state["deployed"].get(model_name) or st.session_state["results"].get(model_name)
@@ -924,7 +925,7 @@ with col_s4:
                     t_start_lat = time.perf_counter()
                     init_score = get_model_scores(base_clf, test_aligned)
                     init_latency_ms = (time.perf_counter() - t_start_lat) * 1000
-                    init_pred = (init_score >= 0.5).astype(int)
+                    init_pred = (init_score >= user_threshold_val).astype(int)
                     init_metrics = compute_metrics(y_test.values, init_pred, init_score)
 
                     st.session_state["stream_chart_history"][m_name] = {
@@ -975,11 +976,11 @@ with col_s4:
                         test_aligned = test_aligned.reindex(columns=exp_features, fill_value=0)
 
                     s_scores = get_model_scores(stat_clf, test_aligned)
-                    s_pred = (s_scores >= 0.5).astype(int)
+                    s_pred = (s_scores >= user_threshold_val).astype(int)
                     s_metrics = compute_metrics(y_test.values, s_pred, s_scores)
 
                     d_scores = get_model_scores(dyn_clf, test_aligned)
-                    d_pred = (d_scores >= 0.5).astype(int)
+                    d_pred = (d_scores >= user_threshold_val).astype(int)
                     d_metrics = compute_metrics(y_test.values, d_pred, d_scores)
 
                     stats = st.session_state["stream_stats"].get(m_name, {})
@@ -1235,11 +1236,11 @@ if st.session_state.get("streaming", False):
                             test_aligned = test_aligned.reindex(columns=exp_features, fill_value=0)
 
                         s_scores = get_model_scores(stat_clf, test_aligned)
-                        s_pred = (s_scores >= 0.5).astype(int)
+                        s_pred = (s_scores >= user_threshold_val).astype(int)
                         s_metrics = compute_metrics(y_test.values, s_pred, s_scores)
 
                         d_scores = get_model_scores(dyn_clf, test_aligned)
-                        d_pred = (d_scores >= 0.5).astype(int)
+                        d_pred = (d_scores >= user_threshold_val).astype(int)
                         d_metrics = compute_metrics(y_test.values, d_pred, d_scores)
 
                         stats = st.session_state["stream_stats"].get(m_name, {})
@@ -1366,14 +1367,14 @@ if st.session_state.get("streaming", False):
                 t_s_start = time.perf_counter()
                 s_scores = get_model_scores(static_model, X_eval)
                 s_lat_ms = (time.perf_counter() - t_s_start) * 1000
-                s_pred = (s_scores >= 0.5).astype(int)
+                s_pred = (s_scores >= user_threshold_val).astype(int)
                 s_metrics = compute_metrics(y_eval.values, s_pred, s_scores)
 
                 # 2. Замер времени инференса и метрик текущей динамической модели
                 t_d_start = time.perf_counter()
                 d_scores = get_model_scores(dynamic_model, X_eval)
                 d_lat_ms = (time.perf_counter() - t_d_start) * 1000
-                d_pred = (d_scores >= 0.5).astype(int)
+                d_pred = (d_scores >= user_threshold_val).astype(int)
                 d_metrics = compute_metrics(y_eval.values, d_pred, d_scores)
 
                 # 3. Дообучение модели-кандидата на окне потока и Золотом фонде
@@ -1386,7 +1387,7 @@ if st.session_state.get("streaming", False):
                         retrain_s = time.perf_counter() - t_fit_start
 
                         cand_scores = get_model_scores(candidate_model, X_eval)
-                        cand_pred = (cand_scores >= 0.5).astype(int)
+                        cand_pred = (cand_scores >= user_threshold_val).astype(int)
                         cand_metrics = compute_metrics(y_eval.values, cand_pred, cand_scores)
 
                         # Сравнение по метрике PR-AUC (Average Precision)

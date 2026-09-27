@@ -12,7 +12,7 @@ from sklearn.metrics import (
 )
 
 
-def compute_metrics(y_true, y_pred, y_score):
+def compute_metrics(y_true, y_pred, y_score, amounts=None):
     # Расчет метрик бинарной классификации для несбалансированных данных
     acc = accuracy_score(y_true, y_pred)
     prec = precision_score(y_true, y_pred, zero_division=0)
@@ -32,13 +32,34 @@ def compute_metrics(y_true, y_pred, y_score):
             pr_auc = float("nan")
     except Exception:
         pr_auc = float("nan")
+
+    saved_amount = 0.0
+    lost_amount = 0.0
+    total_fraud_amount = 0.0
+    if amounts is not None:
+        try:
+            amt_arr = np.asarray(amounts).ravel()
+            y_t_arr = np.asarray(y_true).ravel()
+            y_p_arr = np.asarray(y_pred).ravel()
+            fraud_mask = (y_t_arr == 1)
+            total_fraud_amount = float(np.sum(amt_arr[fraud_mask]))
+            # Предотвращенный ущерб: мошенничество обнаружено и заблокировано
+            saved_amount = float(np.sum(amt_arr[fraud_mask & (y_p_arr == 1)]))
+            # Пропущенный ущерб: мошенничество не распознано (прямой убыток)
+            lost_amount = float(np.sum(amt_arr[fraud_mask & (y_p_arr == 0)]))
+        except Exception:
+            pass
+
     return {
         "accuracy": acc,
         "precision": prec,
         "recall": rec,
         "f1": f1,
         "roc_auc": roc_auc,
-        "pr_auc": pr_auc
+        "pr_auc": pr_auc,
+        "saved_amount": saved_amount,
+        "lost_amount": lost_amount,
+        "total_fraud_amount": total_fraud_amount
     }
 
 

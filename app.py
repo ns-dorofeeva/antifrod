@@ -307,6 +307,12 @@ X_train_full, X_test, y_train_full, y_test = train_test_split(
     X_full, y_full, test_size=test_size, stratify=y_full, random_state=random_state
 )
 
+# Сохранение исходного (неотмасштабированного) столбца Amount для финансовой аналитики
+if "Amount" in df.columns:
+    st.session_state["raw_amount_test"] = df.loc[X_test.index, "Amount"].copy()
+else:
+    st.session_state["raw_amount_test"] = pd.Series(0.0, index=X_test.index)
+
 # Корректное масштабирование без утечки данных (Data Leakage):
 # Скалер обучается (fit) строго на обучающей выборке X_train_full,
 # а к тестовой выборке X_test применяется исключительно трансформация (transform).
@@ -320,6 +326,7 @@ if effective_scale:
         X_train_full[cols_to_scale] = scaler.fit_transform(X_train_full[cols_to_scale])
         X_test[cols_to_scale] = scaler.transform(X_test[cols_to_scale])
     st.session_state["scaler"] = scaler
+    st.session_state["cols_to_scale"] = cols_to_scale
 
 # Посчитаем какие столбцы были удалены/исключены при предобработке (для информирования пользователя)
 # Игнорируем 'Class' при подсчёте удалённых столбцов - её мы всегда выносим в y и не считаем предобработкой
@@ -443,7 +450,8 @@ if run_button:
                 cur_th = determine_threshold(y_test.values, y_score)
                 y_pred = (y_score >= cur_th).astype(int) if isinstance(y_score, np.ndarray) else clf.predict(test_X_for_model)
 
-                metrics = compute_metrics(y_test.values, y_pred, y_score)
+                raw_amt_test = st.session_state.get("raw_amount_test", None)
+                metrics = compute_metrics(y_test.values, y_pred, y_score, amounts=raw_amt_test)
                 metrics["threshold"] = cur_th
                 cm = confusion_matrix(y_test.values, y_pred)
 
@@ -926,7 +934,8 @@ with col_s4:
                     init_score = get_model_scores(base_clf, test_aligned)
                     init_latency_ms = (time.perf_counter() - t_start_lat) * 1000
                     init_pred = (init_score >= user_threshold_val).astype(int)
-                    init_metrics = compute_metrics(y_test.values, init_pred, init_score)
+                    raw_amt_test = st.session_state.get("raw_amount_test", None)
+                    init_metrics = compute_metrics(y_test.values, init_pred, init_score, amounts=raw_amt_test)
 
                     st.session_state["stream_chart_history"][m_name] = {
                         "step": [0],
@@ -953,7 +962,11 @@ with col_s4:
                         "last_static_latency_ms": init_latency_ms,
                         "last_dynamic_latency_ms": init_latency_ms,
                         "current_static_metrics": init_metrics,
-                        "current_dynamic_metrics": init_metrics
+                        "current_dynamic_metrics": init_metrics,
+                        "cum_saved_static": 0.0,
+                        "cum_saved_dynamic": 0.0,
+                        "cum_lost_static": 0.0,
+                        "cum_lost_dynamic": 0.0
                     }
 
                 st.session_state["streaming"] = True
@@ -1169,6 +1182,10 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                         "Полнота (Recall - доля пойманного фрода)",
                         "Точность (Precision)",
                         "Accuracy (Общая точность)",
+                        "Предотвращенный ущерб (в текущем окне)",
+                        "Пропущенные потери / убыток (в текущем окне)",
+                        "Накопленный предотвращенный ущерб (за весь поток)",
+                        "Накопленные пропущенные потери (за весь поток)",
                         "Задержка отклика (мс)",
                         "Время адаптации / дообучения (с)"
                     ],
@@ -1178,6 +1195,10 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                         f"{sm['recall']:.4f}",
                         f"{sm['precision']:.4f}",
                         f"{sm['accuracy']:.4f}",
+                        f"{sm.get('saved_amount', 0.0):,.2f} ₽".replace(",", " "),
+                        f"{sm.get('lost_amount', 0.0):,.2f} ₽".replace(",", " "),
+                        f"{cur_s.get('cum_saved_static', 0.0):,.2f} ₽".replace(",", " "),
+                        f"{cur_s.get('cum_lost_static', 0.0):,.2f} ₽".replace(",", " "),
                         f"{cur_s['last_static_latency_ms']:.2f} мс",
                         "0.00 с (не обучается)"
                     ],
@@ -1187,6 +1208,10 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                         f"{dm['recall']:.4f}",
                         f"{dm['precision']:.4f}",
                         f"{dm['accuracy']:.4f}",
+                        f"{dm.get('saved_amount', 0.0):,.2f} ₽".replace(",", " "),
+                        f"{dm.get('lost_amount', 0.0):,.2f} ₽".replace(",", " "),
+                        f"{cur_s.get('cum_saved_dynamic', 0.0):,.2f} ₽".replace(",", " "),
+                        f"{cur_s.get('cum_lost_dynamic', 0.0):,.2f} ₽".replace(",", " "),
                         f"{cur_s['last_dynamic_latency_ms']:.2f} мс",
                         f"{cur_s['last_retrain_s']:.2f} с"
                     ],
@@ -1196,6 +1221,10 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                         f"{(dm['recall'] - sm['recall']):+.4f}",
                         f"{(dm['precision'] - sm['precision']):+.4f}",
                         f"{(dm['accuracy'] - sm['accuracy']):+.4f}",
+                        f"{(dm.get('saved_amount', 0.0) - sm.get('saved_amount', 0.0)):+,.2f} ₽".replace(",", " "),
+                        f"{(dm.get('lost_amount', 0.0) - sm.get('lost_amount', 0.0)):+,.2f} ₽".replace(",", " "),
+                        f"{(cur_s.get('cum_saved_dynamic', 0.0) - cur_s.get('cum_saved_static', 0.0)):+,.2f} ₽".replace(",", " "),
+                        f"{(cur_s.get('cum_lost_dynamic', 0.0) - cur_s.get('cum_lost_static', 0.0)):+,.2f} ₽".replace(",", " "),
                         f"{(cur_s['last_dynamic_latency_ms'] - cur_s['last_static_latency_ms']):+.2f} мс",
                         f"+{cur_s['last_retrain_s']:.2f} с"
                     ]
@@ -1307,7 +1336,22 @@ if st.session_state.get("streaming", False):
                 ctrl_X = ctrl_X.reindex(columns=expected_features, fill_value=0)
             ctrl_y = y_test.loc[sample_idx]
 
-            X_eval = pd.concat([X_b, ctrl_X], ignore_index=True)
+            # Извлечение исходных (неотмасштабированных) сумм Amount для финансового анализа
+            raw_amt_b = stream_batch["Amount"].values if "Amount" in stream_batch.columns else np.zeros(len(stream_batch))
+            raw_amt_test = st.session_state.get("raw_amount_test", None)
+            raw_amt_ctrl = raw_amt_test.loc[sample_idx].values if raw_amt_test is not None else np.zeros(len(sample_idx))
+            amounts_eval = np.concatenate([raw_amt_b, raw_amt_ctrl])
+
+            # Масштабирование признаков для входа моделей (если скалер был применен в предобработке)
+            scaler = st.session_state.get("scaler")
+            cols_to_scale = st.session_state.get("cols_to_scale", [])
+            X_b_scaled = X_b.copy()
+            if scaler and cols_to_scale:
+                s_cols = [c for c in cols_to_scale if c in X_b_scaled.columns]
+                if s_cols:
+                    X_b_scaled[s_cols] = scaler.transform(X_b_scaled[s_cols])
+
+            X_eval = pd.concat([X_b_scaled, ctrl_X], ignore_index=True)
             y_eval = pd.concat([y_b, ctrl_y], ignore_index=True)
 
             # Накопление «Золотого фонда мошенничества» (Experience Replay Coreset)
@@ -1368,14 +1412,14 @@ if st.session_state.get("streaming", False):
                 s_scores = get_model_scores(static_model, X_eval)
                 s_lat_ms = (time.perf_counter() - t_s_start) * 1000
                 s_pred = (s_scores >= user_threshold_val).astype(int)
-                s_metrics = compute_metrics(y_eval.values, s_pred, s_scores)
+                s_metrics = compute_metrics(y_eval.values, s_pred, s_scores, amounts=amounts_eval)
 
                 # 2. Замер времени инференса и метрик текущей динамической модели
                 t_d_start = time.perf_counter()
                 d_scores = get_model_scores(dynamic_model, X_eval)
                 d_lat_ms = (time.perf_counter() - t_d_start) * 1000
                 d_pred = (d_scores >= user_threshold_val).astype(int)
-                d_metrics = compute_metrics(y_eval.values, d_pred, d_scores)
+                d_metrics = compute_metrics(y_eval.values, d_pred, d_scores, amounts=amounts_eval)
 
                 # 3. Дообучение модели-кандидата на окне потока и Золотом фонде
 
@@ -1388,7 +1432,7 @@ if st.session_state.get("streaming", False):
 
                         cand_scores = get_model_scores(candidate_model, X_eval)
                         cand_pred = (cand_scores >= user_threshold_val).astype(int)
-                        cand_metrics = compute_metrics(y_eval.values, cand_pred, cand_scores)
+                        cand_metrics = compute_metrics(y_eval.values, cand_pred, cand_scores, amounts=amounts_eval)
 
                         # Сравнение по метрике PR-AUC (Average Precision)
                         delta_pr = cand_metrics["pr_auc"] - d_metrics["pr_auc"]
@@ -1430,6 +1474,22 @@ if st.session_state.get("streaming", False):
                     st_entry["last_dynamic_latency_ms"] = d_lat_ms
                     st_entry["current_static_metrics"] = s_metrics
                     st_entry["current_dynamic_metrics"] = d_metrics
+
+                    # Накопительный подсчет предотвращенных и упущенных средств по входящему пакету потока
+                    batch_amt = raw_amt_b
+                    batch_fraud = (y_b.values == 1)
+                    s_b_pred = s_pred[:len(stream_batch)]
+                    d_b_pred = d_pred[:len(stream_batch)]
+
+                    b_saved_s = float(np.sum(batch_amt[batch_fraud & (s_b_pred == 1)]))
+                    b_lost_s = float(np.sum(batch_amt[batch_fraud & (s_b_pred == 0)]))
+                    b_saved_d = float(np.sum(batch_amt[batch_fraud & (d_b_pred == 1)]))
+                    b_lost_d = float(np.sum(batch_amt[batch_fraud & (d_b_pred == 0)]))
+
+                    st_entry["cum_saved_static"] = st_entry.get("cum_saved_static", 0.0) + b_saved_s
+                    st_entry["cum_lost_static"] = st_entry.get("cum_lost_static", 0.0) + b_lost_s
+                    st_entry["cum_saved_dynamic"] = st_entry.get("cum_saved_dynamic", 0.0) + b_saved_d
+                    st_entry["cum_lost_dynamic"] = st_entry.get("cum_lost_dynamic", 0.0) + b_lost_d
 
             st.session_state["stream_iteration"] += 1
             st.session_state["next_run_at"] = time.time() + stream_speed

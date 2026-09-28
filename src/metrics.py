@@ -136,10 +136,41 @@ def plotly_pr(y_true, y_score, title):
 
 
 def plotly_cm(cm, title):
-    # Тепловая карта матрицы ошибок классификации
-    z = cm.astype(int)
-    x = ["Предсказано 0\n(легитимно)", "Предсказано 1\n(фрод)"]
-    y = ["Истинно 0\n(легитимно)", "Истинно 1\n(фрод)"]
-    fig = go.Figure(data=go.Heatmap(z=z, x=x, y=y, colorscale="Blues", text=z, texttemplate="%{text}"))
-    fig.update_layout(title=title, height=420)
+    # Тепловая карта матрицы ошибок классификации с обозначениями TP, TN, FP, FN
+    z = np.asarray(cm, dtype=int)
+    if z.shape != (2, 2):
+        full_cm = np.zeros((2, 2), dtype=int)
+        full_cm[:z.shape[0], :z.shape[1]] = z
+        z = full_cm
+
+    tn = z[0, 0]
+    fp = z[0, 1]
+    fn = z[1, 0]
+    tp = z[1, 1]
+
+    text_labels = [
+        [f"<b>TN: {tn:,}</b><br>(Верно легитимные)", f"<b>FP: {fp:,}</b><br>(Ложная тревога)"],
+        [f"<b>FN: {fn:,}</b><br>(Пропуск фрода)", f"<b>TP: {tp:,}</b><br>(Верно фрод)"]
+    ]
+    text_labels = [[cell.replace(",", " ") for cell in row] for row in text_labels]
+
+    x = ["Предсказано 0 (Легитимно)", "Предсказано 1 (Фрод)"]
+    y = ["Истинно 0 (Легитимно)", "Истинно 1 (Фрод)"]
+
+    fig = go.Figure(data=go.Heatmap(
+        z=z,
+        x=x,
+        y=y,
+        colorscale="Blues",
+        text=text_labels,
+        texttemplate="%{text}",
+        textfont={"size": 13},
+        hoverongaps=False
+    ))
+    fig.update_layout(
+        title=title,
+        height=420,
+        xaxis=dict(title="Предсказанный класс"),
+        yaxis=dict(title="Истинный класс", autorange="reversed")
+    )
     return fig

@@ -59,8 +59,7 @@ model_choices = [
     "SVM",
     "KNN",
     "Gradient Boosting",
-    "Naive Bayes",
-    "K-Means (Кластеризация)"
+    "Naive Bayes"
 ]
 models_to_run = st.sidebar.multiselect("Выберите модели для обучения", model_choices, default=[], key="models_to_run_sidebar")
 
@@ -414,7 +413,7 @@ if run_button:
                 else:
                     Xtr, ytr = Xtr_full, ytr_full
 
-                heavy = name in ("SVM", "KNN", "Gradient Boosting", "K-Means (Кластеризация)")
+                heavy = name in ("SVM", "KNN", "Gradient Boosting")
                 if heavy and use_subsample and 0 < subsample_frac < 1.0:
                     Xtr, _, ytr, _ = train_test_split(Xtr, ytr, train_size=float(subsample_frac), stratify=ytr, random_state=random_state)
 

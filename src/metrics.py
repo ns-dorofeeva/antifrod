@@ -136,7 +136,7 @@ def plotly_pr(y_true, y_score, title):
 
 
 def plotly_cm(cm, title):
-    # Тепловая карта матрицы ошибок классификации с обозначениями TP, TN, FP, FN
+    # Тепловая карта матрицы ошибок с обозначениями TP, TN, FP, FN внутри ячеек
     z = np.asarray(cm, dtype=int)
     if z.shape != (2, 2):
         full_cm = np.zeros((2, 2), dtype=int)
@@ -154,23 +154,19 @@ def plotly_cm(cm, title):
     ]
     text_labels = [[cell.replace(",", " ") for cell in row] for row in text_labels]
 
-    x = ["Предсказано 0 (Легитимно)", "Предсказано 1 (Фрод)"]
-    y = ["Истинно 0 (Легитимно)", "Истинно 1 (Фрод)"]
-
     fig = go.Figure(data=go.Heatmap(
         z=z,
-        x=x,
-        y=y,
         colorscale="Blues",
         text=text_labels,
         texttemplate="%{text}",
         textfont={"size": 13},
-        hoverongaps=False
+        showscale=False,
+        hoverinfo="text"
     ))
     fig.update_layout(
         title=title,
-        height=420,
-        xaxis=dict(title="Предсказанный класс"),
-        yaxis=dict(title="Истинный класс", autorange="reversed")
+        height=380,
+        xaxis=dict(showticklabels=False, ticks="", showgrid=False, zeroline=False),
+        yaxis=dict(showticklabels=False, ticks="", showgrid=False, zeroline=False, autorange="reversed")
     )
     return fig

@@ -37,6 +37,7 @@ dist/
 # Large dataset files
 Датасеты/
 *.csv
+!data/creditcard_sample.csv
 *.zip
 *.xlsx
 

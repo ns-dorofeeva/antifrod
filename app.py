@@ -34,6 +34,29 @@ _HAS_AUTORE = False
 
 # ---------------- Боковая панель параметров ----------------
 st.sidebar.header("Параметры")
+
+sample_dataset_path = None
+for candidate in [
+    os.path.join("data", "creditcard_sample.csv"),
+    os.path.join("creditcard_sample.csv"),
+    os.path.join("Датасеты", "creditcard_train.csv"),
+    os.path.join("creditcard_train.csv"),
+]:
+    if os.path.exists(candidate):
+        sample_dataset_path = candidate
+        break
+
+st.sidebar.markdown("**Пример датасета для работы с приложением:**")
+if sample_dataset_path and os.path.exists(sample_dataset_path):
+    with open(sample_dataset_path, "rb") as f_sample:
+        st.sidebar.download_button(
+            label="Скачать пример датасета (CSV)",
+            data=f_sample.read(),
+            file_name=os.path.basename(sample_dataset_path),
+            mime="text/csv",
+            key="download_sample_dataset_sidebar"
+        )
+
 upload = st.sidebar.file_uploader("Загрузить CSV-файл", type=["csv"], key="upload_csv")
 test_size = st.sidebar.slider("Доля тестовой выборки", 0.1, 0.5, 0.3, 0.05, key="test_size_sidebar")
 random_state = st.sidebar.number_input("Random state", value=42, step=1, key="random_state_sidebar")
@@ -185,14 +208,25 @@ def safe_to_numeric(series):
 # Вспомогательные функции метрик и моделей импортированы из пакета src
 
 # ---------------- Загрузка набора данных ----------------
-if upload is None:
-    st.info("Загрузите CSV (например, creditcard.csv).")
-    st.stop()
-
-try:
-    df = load_df(upload)
-except Exception as e:
-    st.error(f"Ошибка чтения файла: {e}")
+if upload is not None:
+    try:
+        df = load_df(upload)
+    except Exception as e:
+        st.error(f"Ошибка чтения файла: {e}")
+        st.stop()
+elif st.session_state.get("use_sample_df") and sample_dataset_path and os.path.exists(sample_dataset_path):
+    try:
+        df = pd.read_csv(sample_dataset_path)
+        st.info(f"Используется встроенный пример датасета: {os.path.basename(sample_dataset_path)}")
+    except Exception as e:
+        st.error(f"Ошибка чтения примера датасета: {e}")
+        st.stop()
+else:
+    st.info("Загрузите CSV-файл на боковой панели слева или скачайте готовый пример.")
+    if sample_dataset_path and os.path.exists(sample_dataset_path):
+        if st.button("Использовать встроенный пример датасета", key="btn_use_sample_dataset"):
+            st.session_state["use_sample_df"] = True
+            st.rerun()
     st.stop()
 
 if "Class" not in df.columns:

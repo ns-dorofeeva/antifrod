@@ -1,0 +1,20 @@
+venv/
+.venv/
+env/
+.git/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+Датасеты/
+data.db
+*.db
+*.sqlite
+*.sqlite3
+Тексты/
+Код текстом/
+*.pptx
+benchmark_time.py
+benchmark_results.*
+generate_presentation.py
+qr_code.png

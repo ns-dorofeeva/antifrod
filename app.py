@@ -614,6 +614,13 @@ def generate_synthetic_batch(base_df, n_samples=1000, fraud_ratio=0.015, noise_l
         fraud_sample = pd.DataFrame()
 
     res_df = pd.concat([legit_sample, fraud_sample], ignore_index=True)
+
+    # Защита от отрицательных значений для финансовых показателей Amount и времени Time
+    if "Amount" in res_df.columns:
+        res_df["Amount"] = res_df["Amount"].abs().clip(lower=1.0)
+    if "Time" in res_df.columns:
+        res_df["Time"] = res_df["Time"].clip(lower=0.0)
+
     return res_df.sample(frac=1.0, random_state=random_state).reset_index(drop=True)
 
 st.markdown("---")
@@ -996,6 +1003,11 @@ with col_s4:
                         "last_dynamic_latency_ms": init_latency_ms,
                         "current_static_metrics": init_metrics,
                         "current_dynamic_metrics": init_metrics,
+                        "last_batch_size": 0,
+                        "last_saved_static": 0.0,
+                        "last_lost_static": 0.0,
+                        "last_saved_dynamic": 0.0,
+                        "last_lost_dynamic": 0.0,
                         "cum_saved_static": 0.0,
                         "cum_saved_dynamic": 0.0,
                         "cum_lost_static": 0.0,
@@ -1208,6 +1220,14 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                 cur_s = st.session_state["stream_stats"][m_name]
                 sm = cur_s["current_static_metrics"]
                 dm = cur_s["current_dynamic_metrics"]
+                last_sz = cur_s.get("last_batch_size", 0)
+                tot_sz = cur_s.get("total_samples", 0)
+
+                label_saved_batch = f"Предотвращенный ущерб (в последнем пакете: {last_sz:,} тр.)".replace(",", " ")
+                label_lost_batch = f"Пропущенные потери / убыток (в последнем пакете: {last_sz:,} тр.)".replace(",", " ")
+                label_saved_cum = f"Накопленный предотвращенный ущерб (за весь поток: {tot_sz:,} тр.)".replace(",", " ")
+                label_lost_cum = f"Накопленные пропущенные потери (за весь поток: {tot_sz:,} тр.)".replace(",", " ")
+
                 comp_df = pd.DataFrame({
                     "Метрика / Параметр": [
                         "PR-AUC (Основная метрика редкого класса)",
@@ -1215,10 +1235,10 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                         "Полнота (Recall - доля пойманного фрода)",
                         "Точность (Precision)",
                         "Accuracy (Общая точность)",
-                        "Предотвращенный ущерб (в текущем окне)",
-                        "Пропущенные потери / убыток (в текущем окне)",
-                        "Накопленный предотвращенный ущерб (за весь поток)",
-                        "Накопленные пропущенные потери (за весь поток)",
+                        label_saved_batch,
+                        label_lost_batch,
+                        label_saved_cum,
+                        label_lost_cum,
                         "Задержка отклика (мс)",
                         "Время адаптации / дообучения (с)"
                     ],
@@ -1228,8 +1248,8 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                         f"{sm['recall']:.4f}",
                         f"{sm['precision']:.4f}",
                         f"{sm['accuracy']:.4f}",
-                        f"{sm.get('saved_amount', 0.0):,.2f} ₽".replace(",", " "),
-                        f"{sm.get('lost_amount', 0.0):,.2f} ₽".replace(",", " "),
+                        f"{cur_s.get('last_saved_static', 0.0):,.2f} ₽".replace(",", " "),
+                        f"{cur_s.get('last_lost_static', 0.0):,.2f} ₽".replace(",", " "),
                         f"{cur_s.get('cum_saved_static', 0.0):,.2f} ₽".replace(",", " "),
                         f"{cur_s.get('cum_lost_static', 0.0):,.2f} ₽".replace(",", " "),
                         f"{cur_s['last_static_latency_ms']:.2f} мс",
@@ -1241,8 +1261,8 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                         f"{dm['recall']:.4f}",
                         f"{dm['precision']:.4f}",
                         f"{dm['accuracy']:.4f}",
-                        f"{dm.get('saved_amount', 0.0):,.2f} ₽".replace(",", " "),
-                        f"{dm.get('lost_amount', 0.0):,.2f} ₽".replace(",", " "),
+                        f"{cur_s.get('last_saved_dynamic', 0.0):,.2f} ₽".replace(",", " "),
+                        f"{cur_s.get('last_lost_dynamic', 0.0):,.2f} ₽".replace(",", " "),
                         f"{cur_s.get('cum_saved_dynamic', 0.0):,.2f} ₽".replace(",", " "),
                         f"{cur_s.get('cum_lost_dynamic', 0.0):,.2f} ₽".replace(",", " "),
                         f"{cur_s['last_dynamic_latency_ms']:.2f} мс",
@@ -1254,8 +1274,8 @@ if st.session_state.get("stream_chart_history") and st.session_state.get("stream
                         f"{(dm['recall'] - sm['recall']):+.4f}",
                         f"{(dm['precision'] - sm['precision']):+.4f}",
                         f"{(dm['accuracy'] - sm['accuracy']):+.4f}",
-                        f"{(dm.get('saved_amount', 0.0) - sm.get('saved_amount', 0.0)):+,.2f} ₽".replace(",", " "),
-                        f"{(dm.get('lost_amount', 0.0) - sm.get('lost_amount', 0.0)):+,.2f} ₽".replace(",", " "),
+                        f"{(cur_s.get('last_saved_dynamic', 0.0) - cur_s.get('last_saved_static', 0.0)):+,.2f} ₽".replace(",", " "),
+                        f"{(cur_s.get('last_lost_dynamic', 0.0) - cur_s.get('last_lost_static', 0.0)):+,.2f} ₽".replace(",", " "),
                         f"{(cur_s.get('cum_saved_dynamic', 0.0) - cur_s.get('cum_saved_static', 0.0)):+,.2f} ₽".replace(",", " "),
                         f"{(cur_s.get('cum_lost_dynamic', 0.0) - cur_s.get('cum_lost_static', 0.0)):+,.2f} ₽".replace(",", " "),
                         f"{(cur_s['last_dynamic_latency_ms'] - cur_s['last_static_latency_ms']):+.2f} мс",
@@ -1518,6 +1538,12 @@ if st.session_state.get("streaming", False):
                     b_lost_s = float(np.sum(batch_amt[batch_fraud & (s_b_pred == 0)]))
                     b_saved_d = float(np.sum(batch_amt[batch_fraud & (d_b_pred == 1)]))
                     b_lost_d = float(np.sum(batch_amt[batch_fraud & (d_b_pred == 0)]))
+
+                    st_entry["last_batch_size"] = len(stream_batch)
+                    st_entry["last_saved_static"] = b_saved_s
+                    st_entry["last_lost_static"] = b_lost_s
+                    st_entry["last_saved_dynamic"] = b_saved_d
+                    st_entry["last_lost_dynamic"] = b_lost_d
 
                     st_entry["cum_saved_static"] = st_entry.get("cum_saved_static", 0.0) + b_saved_s
                     st_entry["cum_lost_static"] = st_entry.get("cum_lost_static", 0.0) + b_lost_s
